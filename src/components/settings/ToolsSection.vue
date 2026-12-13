@@ -26,19 +26,21 @@ import {
   isWebFetchProvider,
   webFetchProviders,
 } from '../../../shared/tools/web-fetch.js'
-import { webKeyCredentialIds } from '../../../shared/tools/web-keys.js'
+import { webKeyCredentialId } from '../../../shared/tools/web-keys.js'
 import {
   defaultWebSearchProvider,
   isWebSearchProvider,
   webSearchProviders,
 } from '../../../shared/tools/web-search.js'
-import { availableImageModels, availableModels } from '../../composables/chat/catalog.js'
+import { availableModels, chatCatalog } from '../../composables/chat/catalog.js'
 import { useGroupTitle } from '../../composables/settings/use-group-title.js'
 import { appSettings, setSetting } from '../../composables/use-app-settings.js'
+import { useToolLabel } from '../../composables/use-tool-label.js'
 import { errorText } from '../../i18n/errors.js'
 import { electronApi as api } from '../../ipc/electron-api.js'
 import SettingRow from './SettingRow.vue'
 import SettingsSection from './SettingsSection.vue'
+import WebProviderSettings from './WebProviderSettings.vue'
 
 // Rows come from the main process's tool registry, so a new tool appears here once its copy exists
 // in the locales; the list is read once per visit.
@@ -67,11 +69,9 @@ const searchProviderOptions = computed(() =>
   })),
 )
 
-/** The first entry a vendor's key has: the shared id, or a per-tool one. */
+/** The vendor's stored key, shared by search and fetch. */
 const credentialOf = (provider: WebKeyProviderId) =>
-  webKeyCredentialIds(provider)
-    .map((id) => credentialEntries.value[id])
-    .find(Boolean)
+  credentialEntries.value[webKeyCredentialId(provider)]
 
 const searchCredential = computed(() => credentialOf(searchProvider.value))
 
@@ -120,6 +120,8 @@ const grouped = computed(() =>
 
 const headingOf = useGroupTitle()
 
+const toolLabel = useToolLabel()
+
 const mcpServers = computed(() => {
   const byServer = new Map<string, ToolInfo[]>()
 
@@ -138,11 +140,7 @@ const labelKey = (name: string) => `tools.${name}.label`
 const descriptionKey = (name: string) => `tools.${name}.description`
 
 /** Catalog copy wins; a tool the catalog does not know falls back to the registry's own strings. */
-const labelOf = (row: ToolInfo) => {
-  const key = labelKey(row.name)
-
-  return te(key) ? t(key) : (row.displayName ?? row.name)
-}
+const labelOf = (row: ToolInfo) => toolLabel(row.name, row.displayName)
 
 const descriptionOf = (row: ToolInfo) => {
   const key = descriptionKey(row.name)
@@ -288,10 +286,12 @@ const advisorModelValue = computed(() => knownModel(appSettings.value.toolsAdvis
 
 const imageModelOptions = computed(() => [
   { value: '', label: t('settings.tools.imageModel.auto') },
-  ...availableImageModels.value.map((model) => ({
-    value: modelValueOf(model),
-    label: `${model.providerName}/${model.modelName}`,
-  })),
+  ...(chatCatalog.value.imageModels ?? [])
+    .filter((model) => model.available)
+    .map((model) => ({
+      value: modelValueOf(model),
+      label: `${model.providerName}/${model.modelName}`,
+    })),
 ])
 
 const imageModelValue = computed(() =>
@@ -378,7 +378,7 @@ const revoke = (rule: ApprovalRule) => {
     :title="t('settings.sections.tools.title')"
     :hint="t('settings.sections.tools.hint')"
   >
-    <PNote v-if="error" variant="error" :text="error" />
+    <PAlert v-if="error" variant="error" :text="error" />
 
     <div class="divide-y rounded-lg border bg-background-100">
       <SettingRow
@@ -418,7 +418,7 @@ const revoke = (rule: ApprovalRule) => {
         :hint="t('settings.tools.advisorTurns.hint')"
       >
         <template #default="{ labelId }">
-          <PNumberInput
+          <PInputNumber
             :model-value="appSettings.toolsAdvisorTurns"
             :min="advisorTurnsBounds.min"
             :max="advisorTurnsBounds.max"
@@ -449,7 +449,7 @@ const revoke = (rule: ApprovalRule) => {
         :hint="t('settings.tools.maxRounds.hint')"
       >
         <template #default="{ labelId }">
-          <PNumberInput
+          <PInputNumber
             :model-value="appSettings.toolMaxRounds"
             :min="toolLimitBounds.maxRounds.min"
             :max="toolLimitBounds.maxRounds.max"
@@ -464,7 +464,7 @@ const revoke = (rule: ApprovalRule) => {
         :hint="t('settings.tools.maxCalls.hint')"
       >
         <template #default="{ labelId }">
-          <PNumberInput
+          <PInputNumber
             :model-value="appSettings.toolMaxCalls"
             :min="toolLimitBounds.maxCalls.min"
             :max="toolLimitBounds.maxCalls.max"
@@ -479,7 +479,7 @@ const revoke = (rule: ApprovalRule) => {
         :hint="t('settings.tools.maxExtensions.hint')"
       >
         <template #default="{ labelId }">
-          <PNumberInput
+          <PInputNumber
             :model-value="appSettings.toolMaxExtensions"
             :min="toolLimitBounds.maxExtensions.min"
             :max="toolLimitBounds.maxExtensions.max"
@@ -548,7 +548,7 @@ const revoke = (rule: ApprovalRule) => {
         <SettingRow
           v-for="rule in appSettings.toolApprovals"
           :key="`${rule.tool}\n${rule.arg}`"
-          :label="t('settings.tools.approvals.entry', { tool: rule.tool })"
+          :label="t('settings.tools.approvals.entry', { tool: toolLabel(rule.tool) })"
           :description="rule.arg || t('settings.tools.approvals.entireTool')"
         >
           <template #default>
@@ -607,7 +607,7 @@ const revoke = (rule: ApprovalRule) => {
       </SettingRow>
     </div>
 
-    <PNote
+    <PAlert
       v-if="upFrontCount > upFrontSuggestionThreshold"
       variant="warning"
       :text="

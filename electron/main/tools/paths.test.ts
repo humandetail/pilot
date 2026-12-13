@@ -1,18 +1,34 @@
-import { describe, expect, it } from 'vite-plus/test'
-import { gitBashDrivePath } from './paths.js'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test'
+import { createPathResolver, isInside } from './paths.js'
 
-describe('gitBashDrivePath', () => {
-  it('reads a one-letter first segment as a drive', () => {
-    expect(gitBashDrivePath('/e/_SOURCES/pxd')).toBe('E:\\_SOURCES\\pxd')
-    expect(gitBashDrivePath('/e/')).toBe('E:\\')
-    expect(gitBashDrivePath('/e')).toBe('E:\\')
-    expect(gitBashDrivePath('/cygdrive/d/src')).toBe('D:\\src')
+describe('workspace path boundaries', () => {
+  let root: string
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'pilot-paths-'))
   })
 
-  it('leaves every other path alone', () => {
-    expect(gitBashDrivePath('/tmp/tree.patch')).toBeNull()
-    expect(gitBashDrivePath('/usr/bin')).toBeNull()
-    expect(gitBashDrivePath('E:/src')).toBeNull()
-    expect(gitBashDrivePath('src/app.ts')).toBeNull()
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('expands tilde paths to homedir and rejects tilde escapes as outside workspace', () => {
+    const resolvePath = createPathResolver([{ label: 'proj', path: root }])
+    const resolved = resolvePath('~/.bashrc')
+
+    expect(resolved.path).toBe(join(homedir(), '.bashrc'))
+    expect(isInside(root, '~/.bashrc')).toBe(false)
+    expect(isInside(root, resolved.path)).toBe(false)
+  })
+
+  it('treats filenames starting with double dots inside root as inside workspace', () => {
+    const file = join(root, '..env')
+    writeFileSync(file, 'A=1\n')
+
+    expect(isInside(root, file)).toBe(true)
+    expect(isInside(root, join(root, '..', 'outside.txt'))).toBe(false)
   })
 })

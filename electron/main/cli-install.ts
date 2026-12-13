@@ -7,8 +7,7 @@ import process from 'node:process'
 import { promisify } from 'node:util'
 import { AppError } from '../../shared/core/app-error.js'
 import { ipcChannels } from '../../shared/ipc/channels.js'
-import { isMac, isWindows } from '../../shared/platform.js'
-import { dataDir } from '../../shared/storage/json-file.js'
+import { isMac, platformName } from '../../shared/platform.js'
 
 const run = promisify(execFile)
 
@@ -35,23 +34,20 @@ const binDir = () => path.join(app.getPath('userData'), 'bin')
 const shimFile = () => path.join(binDir(), 'pilot')
 
 // PATH gets the shim, not the app binary: running Electron as plain Node is the only way the command
-// inherits the terminal's stdout and returns its own exit code
+// inherits the terminal's stdout and returns its own exit code. The CLI derives the data directory
+// from the home directory itself, so the shim carries no path of its own.
 const writeShims = () => {
   const exe = process.execPath
   const entry = cliEntry()
-  // Baked in rather than derived by the CLI, so both sides can never end up on different paths
-  const home = dataDir()
 
   mkdirSync(binDir(), { recursive: true })
   // cmd.exe only resolves .cmd, Git Bash only resolves the extension-less one
-  writeFileSync(
-    shimFile(),
-    `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 PILOT_HOME="${home}" "${exe}" "${entry}" "$@"\n`,
-    { mode: 0o755 },
-  )
+  writeFileSync(shimFile(), `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 "${exe}" "${entry}" "$@"\n`, {
+    mode: 0o755,
+  })
   writeFileSync(
     `${shimFile()}.cmd`,
-    `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\nset PILOT_HOME=${home}\r\n"${exe}" "${entry}" %*\r\n`,
+    `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"${exe}" "${entry}" %*\r\n`,
   )
 }
 
@@ -81,54 +77,58 @@ const pathScript = (dir: string, add: boolean) => {
 const linkFile = () =>
   isMac ? '/usr/local/bin/pilot' : path.join(os.homedir(), '.local', 'bin', 'pilot')
 
-const exposePath = async () => {
-  if (isWindows) {
-    await runCommand(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', pathScript(binDir(), true)],
-      'cli.path.powershell',
-    )
-    return
-  }
+const exposeWindows = () =>
+  runCommand(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', pathScript(binDir(), true)],
+    'cli.path.powershell',
+  )
 
-  if (isMac) {
-    await runCommand(
-      'osascript',
-      [
-        '-e',
-        `do shell script "ln -sf '${shimFile()}' '${linkFile()}'" with administrator privileges`,
-      ],
-      'cli.path.osascript',
-    )
-    return
-  }
+const hideWindows = () =>
+  runCommand(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', pathScript(binDir(), false)],
+    'cli.path.powershell',
+  )
 
+const exposeMac = () =>
+  runCommand(
+    'osascript',
+    [
+      '-e',
+      `do shell script "ln -sf '${shimFile()}' '${linkFile()}'" with administrator privileges`,
+    ],
+    'cli.path.osascript',
+  )
+
+const hideMac = () =>
+  runCommand(
+    'osascript',
+    ['-e', `do shell script "rm -f '${linkFile()}'" with administrator privileges`],
+    'cli.path.osascript',
+  )
+
+const exposeLinux = async () => {
   mkdirSync(path.dirname(linkFile()), { recursive: true })
   rmSync(linkFile(), { force: true })
   symlinkSync(shimFile(), linkFile())
 }
 
-const hidePath = async () => {
-  if (isWindows) {
-    await runCommand(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', pathScript(binDir(), false)],
-      'cli.path.powershell',
-    )
-    return
-  }
-
-  if (isMac) {
-    await runCommand(
-      'osascript',
-      ['-e', `do shell script "rm -f '${linkFile()}'" with administrator privileges`],
-      'cli.path.osascript',
-    )
-    return
-  }
-
+const hideLinux = async () => {
   rmSync(linkFile(), { force: true })
 }
+
+// Each platform keeps its own way of putting a directory on PATH; only the dispatch is shared.
+const pathAdapters = {
+  win32: { expose: exposeWindows, hide: hideWindows },
+  darwin: { expose: exposeMac, hide: hideMac },
+  linux: { expose: exposeLinux, hide: hideLinux },
+} as const
+
+const pathAdapter = () => pathAdapters[platformName]
+
+const exposePath = () => pathAdapter().expose()
+const hidePath = () => pathAdapter().hide()
 
 const install = async () => {
   const entry = cliEntry()

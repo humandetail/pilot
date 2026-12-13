@@ -4,10 +4,11 @@ import { defaultChatContainerId } from '../../../shared/chat/chat.js'
 import { errorText } from '../../i18n/errors.js'
 import { withApi } from '../../ipc/action.js'
 import { electronApi as api } from '../../ipc/electron-api.js'
+import { appSettings } from '../use-app-settings.js'
 import { refreshChatCatalog } from './catalog.js'
 import { adoptDraftOf } from './drafts.js'
 import { dispatchChatEvent, dispatchSessionsChanged } from './session.js'
-import { containers, refreshChatState, requestError, sessions } from './state.js'
+import { refreshChatState, requestError, sessions, setContainers } from './state.js'
 
 /** The chat features every page shares: one subscription, and the actions on the list of conversations. */
 
@@ -33,7 +34,7 @@ const handleEvent = (event: ChatEvent) => {
   }
 
   if (event.type === 'containers') {
-    containers.value = event.containers
+    setContainers(event.containers)
 
     return
   }
@@ -68,7 +69,7 @@ const reportRequestError = (cause: unknown) => {
   requestError.value = errorText(cause)
 }
 
-const addContainer = (request: (chat: ElectronApi['chat']) => Promise<ChatContainer | null>) =>
+const changeContainers = (request: (chat: ElectronApi['chat']) => Promise<ChatContainer | null>) =>
   withApi(
     async (api) => {
       const container = await request(api.chat)
@@ -76,7 +77,7 @@ const addContainer = (request: (chat: ElectronApi['chat']) => Promise<ChatContai
       // Read back rather than push the reply: a container that already existed comes with the roots,
       // the file and the icon the store has, which the reply of a fresh insert does not rewrite
       if (container) {
-        containers.value = await api.chat.containers()
+        setContainers(await api.chat.containers())
       }
 
       return container
@@ -87,11 +88,19 @@ const addContainer = (request: (chat: ElectronApi['chat']) => Promise<ChatContai
 
 /** Opens the native picker; null when the user cancels. */
 export const openChatContainer = (kind: 'folder' | 'workspace') =>
-  addContainer((chat) => chat.addContainer(kind))
+  changeContainers((chat) => chat.addContainer(kind))
 
 /** Adds the folder or `.code-workspace` file a path names, as when it is dropped on the sidebar. */
 export const openChatContainerAt = (path: string) =>
-  addContainer((chat) => chat.addContainerPath(path))
+  changeContainers((chat) => chat.addContainerPath(path))
+
+/** Opens the native folder picker and appends the chosen folder to a workspace. */
+export const addChatContainerRoot = (id: string) =>
+  changeContainers((chat) => chat.addContainerRoot(id))
+
+/** Drops one root from the workspace; the folder stays on disk. */
+export const removeChatContainerRoot = (id: string, index: number) =>
+  changeContainers((chat) => chat.removeContainerRoot(id, index))
 
 export const removeChatContainer = async (id: string) => {
   const removed = await withApi(
@@ -104,9 +113,28 @@ export const removeChatContainer = async (id: string) => {
     reportRequestError,
   )
 
-  if (removed) {
-    // The store moves the unsent text to the built-in workspace; its id follows it there
-    adoptDraftOf(id, defaultChatContainerId)
+  if (!removed) {
+    return
+  }
+
+  const source = appSettings.value.draftIds[id]
+  const target = appSettings.value.draftIds[defaultChatContainerId]
+
+  // The workspace's draft row followed it to the built-in one, so its id replaces that workspace's
+  // own draft instead of leaving one of them without a mapping
+  adoptDraftOf(id, defaultChatContainerId)
+
+  if (source && target && target !== source) {
+    await withApi(
+      async (api) => {
+        await Promise.all([
+          api.chat.saveDraft(target, '', defaultChatContainerId, null, null),
+          api.chat.saveDraftImages(target, []),
+        ])
+      },
+      undefined,
+      reportRequestError,
+    )
   }
 }
 
@@ -153,7 +181,6 @@ export const setChatArchived = (id: string, archived: boolean) =>
     reportRequestError,
   )
 
-/** Removes the conversation and its messages. Only archived conversations offer this. */
 export const deleteChat = (id: string) =>
   withApi(
     async (api) => {

@@ -91,7 +91,7 @@ const apply = async () => {
     @update:model-value="emit('done')"
   >
     <div class="flex flex-col gap-2">
-      <PNote v-if="failure" variant="error" :text="failure" />
+      <PAlert v-if="failure" variant="error" :text="failure" />
 
       <p v-else-if="total === 0" class="text-xs text-foreground-secondary">
         {{ t('chat.discard.none') }}
@@ -117,7 +117,7 @@ const apply = async () => {
                 {{ file.path }}
               </span>
 
-              <span v-if="!file.binary" class="shrink-0 tabular-nums">
+              <span v-if="!file.binary" class="shrink-0">
                 <span class="text-green-900">+{{ file.added }}</span>
                 <span class="ms-1 text-red-900">−{{ file.removed }}</span>
               </span>

@@ -24,6 +24,15 @@ export type SkillRow = {
   disableModelInvocation: boolean
   /** Shared `readonly` because the build ships these inside the app bundle. */
   readonly: boolean
+  /** Set when a nearer folder already claims this name; that file is the one every reader gets. */
+  shadowedBy?: string
+}
+
+/** What `/name` sends: the skill the menu offered, and the rest of that line as its arguments. */
+export type SkillExpandRequest = {
+  name: string
+  path: string
+  args: string
 }
 
 /** One skill a download source offers. `id` is its path inside the source, or its name. */
@@ -38,7 +47,7 @@ export type RemoteSkillCatalog = {
 }
 
 /** Where a download lands: the folder every workspace reads, or one workspace's own. */
-export type SkillInstallScope = 'global' | 'workspace'
+type SkillInstallScope = 'global' | 'workspace'
 
 export type SkillInstallRequest = {
   /** Exactly what the user typed in the dialog. */

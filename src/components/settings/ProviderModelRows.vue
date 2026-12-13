@@ -87,12 +87,10 @@ const addModel = () => {
 }
 
 const removeModel = (index: number) => {
-  if (models.value.length > 1) {
-    const [removed] = models.value.splice(index, 1)
+  const [removed] = models.value.splice(index, 1)
 
-    if (removed) {
-      expanded.delete(removed)
-    }
+  if (removed) {
+    expanded.delete(removed)
   }
 }
 
@@ -124,18 +122,25 @@ const fillFromCatalog = async (model: ModelDefinition) => {
     return
   }
 
-  if (model.modalities === undefined) {
+  if (isNil(model.modalities)) {
     model.modalities = modalities
   }
 
-  if (!isImageModel(model) && isNil(model.contextWindow) && isNil(model.maxTokens)) {
+  // A figure the listing left absent falls to the catalog's, each on its own: the two are limits
+  // of different things, and one declared figure must not strand the other on the default.
+  if (!isImageModel(model)) {
     const filled = limits ?? fallbackModelLimits
 
-    model.contextWindow = filled.contextWindow
-    model.maxTokens = filled.maxTokens
+    if (isNil(model.contextWindow)) {
+      model.contextWindow = filled.contextWindow
+    }
+
+    if (isNil(model.maxTokens)) {
+      model.maxTokens = filled.maxTokens
+    }
   }
 
-  if (model.cost === undefined) {
+  if (isNil(model.cost)) {
     model.cost = cost ?? { ...zeroModelCost }
   }
 }
@@ -177,6 +182,32 @@ const applyRemoteCost = (model: ModelDefinition) => {
   }
 }
 
+/** The limits the listing declares, field by field; an absent figure is left for the catalog. */
+const applyRemoteLimits = (model: ModelDefinition) => {
+  const remote = remoteById.value.get(model.id.trim())
+
+  if (!isNil(remote?.contextWindow)) {
+    model.contextWindow = remote.contextWindow
+  }
+
+  if (!isNil(remote?.maxTokens)) {
+    model.maxTokens = remote.maxTokens
+  }
+}
+
+/**
+ * The two fields a listing decides. Assigning rather than merging means a model whose endpoint stopped
+ * declaring thinking cannot keep a level this row could no longer justify.
+ */
+const applyRemoteThinking = (model: ModelDefinition) => {
+  const remote = remoteById.value.get(model.id.trim())
+  const levels = remote?.thinkingLevels ?? []
+
+  model.thinkingLevels = levels.length > 0 ? [...levels] : undefined
+  model.thinkingLevelAliases = keptAliases(model.thinkingLevelAliases, levels)
+  model.defaultThinkingLevel = remote?.defaultThinkingLevel
+}
+
 // A fetch only names rows still standing at the readable fallback; saved parameters are untouched.
 watch(
   () => props.remoteModels,
@@ -207,8 +238,11 @@ const setModelId = (model: ModelDefinition, value: unknown) => {
   delete model.type
   model.thinkingLevels = [...defaultModelThinkingLevels]
   model.thinkingLevelAliases = undefined
+  model.defaultThinkingLevel = undefined
 
   applyRemoteCost(model)
+  applyRemoteLimits(model)
+  applyRemoteThinking(model)
 
   if (model.id.trim()) {
     prefillModel(model)
@@ -222,7 +256,7 @@ const flushPrefill = () => pendingPrefill
 const fillCost = async (model: ModelDefinition) => {
   const id = model.id.trim()
 
-  if (!id || model.cost !== undefined) {
+  if (!id || !isNil(model.cost)) {
     return
   }
 
@@ -231,7 +265,7 @@ const fillCost = async (model: ModelDefinition) => {
     baseUrl: props.baseUrl,
   })
 
-  if (model.id.trim() !== id || model.cost !== undefined) {
+  if (model.id.trim() !== id || !isNil(model.cost)) {
     return
   }
 
@@ -240,7 +274,7 @@ const fillCost = async (model: ModelDefinition) => {
 
 const prefillCosts = () => {
   for (const model of models.value) {
-    if (model.id.trim() && model.cost === undefined) {
+    if (model.id.trim() && isNil(model.cost)) {
       pendingPrefill = pendingPrefill.then(() => fillCost(model))
     }
   }
@@ -256,6 +290,7 @@ const setThinks = (model: ModelDefinition, value: unknown) => {
 
   if (value !== true) {
     model.thinkingLevelAliases = undefined
+    model.defaultThinkingLevel = undefined
   }
 }
 
@@ -282,6 +317,11 @@ const setThinkingLevels = (model: ModelDefinition, value: unknown) => {
 
   model.thinkingLevels = levels.length > 0 ? levels : undefined
   model.thinkingLevelAliases = keptAliases(model.thinkingLevelAliases, levels)
+
+  // Unchecking the stop a default names leaves that default unreachable, and the parser rejects it
+  if (model.defaultThinkingLevel && !levels.includes(model.defaultThinkingLevel)) {
+    model.defaultThinkingLevel = undefined
+  }
 }
 
 const toggleAliases = (model: ModelDefinition) => {
@@ -407,11 +447,11 @@ const setImageModel = (model: ModelDefinition, value: unknown) => {
       </div>
     </div>
 
-    <PNote v-if="remoteError" variant="error" class="mbs-2">{{ remoteError }}</PNote>
+    <PAlert v-if="remoteError" variant="error" class="mbs-2">{{ remoteError }}</PAlert>
 
-    <PNote v-else-if="remoteWarning" variant="warning" class="mbs-2">
+    <PAlert v-else-if="remoteWarning" variant="warning" class="mbs-2">
       {{ remoteWarning }}
-    </PNote>
+    </PAlert>
 
     <div v-for="(model, index) in models" :key="index" class="space-y-1 mbs-2">
       <div class="flex items-center gap-2">
@@ -436,7 +476,7 @@ const setImageModel = (model: ModelDefinition, value: unknown) => {
             :options="optionsFor(model)"
             filterable
             allow-create
-            virtual
+            position="bottom-start"
             :placeholder="$t('settings.providers.form.modelId')"
             :search-placeholder="$t('settings.providers.form.searchModels')"
             :aria-label="$t('settings.providers.form.modelId')"
@@ -454,7 +494,6 @@ const setImageModel = (model: ModelDefinition, value: unknown) => {
           icon-only
           variant="ghost"
           class="text-red-900"
-          :disabled="models.length === 1"
           :aria-label="$t('settings.providers.form.removeModel')"
           :title="$t('settings.providers.form.removeModel')"
           @click="removeModel(index)"
@@ -471,7 +510,7 @@ const setImageModel = (model: ModelDefinition, value: unknown) => {
             </span>
           </template>
 
-          <PNumberInput
+          <PInputNumber
             :model-value="isImageModel(model) ? undefined : model.contextWindow"
             :min="1"
             :controls="false"
@@ -489,7 +528,7 @@ const setImageModel = (model: ModelDefinition, value: unknown) => {
             </span>
           </template>
 
-          <PNumberInput
+          <PInputNumber
             :model-value="isImageModel(model) ? undefined : model.maxTokens"
             :min="1"
             :controls="false"
@@ -507,7 +546,7 @@ const setImageModel = (model: ModelDefinition, value: unknown) => {
             </span>
           </template>
 
-          <PNumberInput
+          <PInputNumber
             :model-value="costOf(model)[field.key]"
             :min="0"
             :step="0.0001"
@@ -518,14 +557,14 @@ const setImageModel = (model: ModelDefinition, value: unknown) => {
         </PFormItem>
 
         <div class="flex flex-wrap items-center min-h-8 gap-x-4 gap-y-2">
-          <PToggle
+          <PSwitch
             :model-value="isImageModel(model)"
             :aria-label="$t('settings.providers.form.imageModel')"
             :active-label="$t('settings.providers.form.imageModel')"
             @change="setImageModel(model, $event)"
           />
 
-          <PToggle
+          <PSwitch
             v-if="!isImageModel(model)"
             :model-value="thinks(model)"
             :aria-label="$t('settings.providers.form.thinking')"

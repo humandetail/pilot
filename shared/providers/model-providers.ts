@@ -25,7 +25,7 @@ import {
 // and shared. The key referenced by `credentialId` lives in secrets.json and never appears here.
 const modelProvidersFileName = 'providers.json'
 
-export type ModelProvidersFile = {
+type ModelProvidersFile = {
   version: 1
   providers: Record<string, ModelProviderConfig>
 }
@@ -169,15 +169,6 @@ const parseModel = (value: unknown): ModelDefinition => {
     ? undefined
     : parsePositiveInteger(value.maxTokens, 'models.model.maxTokensInvalid')
 
-  // Legacy booleans become the levels they imply; an explicit `thinkingLevels` list wins.
-  if (value.reasoning !== undefined && typeof value.reasoning !== 'boolean') {
-    throw new AppError('models.model.reasoningInvalid')
-  }
-
-  if (value.maxEffort !== undefined && typeof value.maxEffort !== 'boolean') {
-    throw new AppError('models.model.maxEffortInvalid')
-  }
-
   const levels: ChatThinkingLevel[] = []
 
   if (Array.isArray(value.thinkingLevels)) {
@@ -194,19 +185,20 @@ const parseModel = (value: unknown): ModelDefinition => {
     }
 
     levels.sort((a, b) => modelThinkingLevels.indexOf(a) - modelThinkingLevels.indexOf(b))
-  } else if (value.reasoning === true) {
-    // The legacy boolean says "can think" without saying it can be switched off, and predates the
-    // tiers either side of the middle of the scale
-    for (const level of modelThinkingLevels) {
-      if (level !== 'off' && level !== 'minimal' && (level !== 'max' || value.maxEffort === true)) {
-        levels.push(level)
-      }
-    }
   }
 
   const thinkingLevelAliases = parseThinkingLevelAliases(value.thinkingLevelAliases, levels)
   const cost = parseCostRates(value.cost)
   const modalities = parseModalities(value.modalities)
+  // Read as a stop of its own, but only one this model declared: a default it cannot reach would
+  // contradict the slider, and the request would be clamped to a level the file never named.
+  const declaredDefault =
+    typeof value.defaultThinkingLevel === 'string' &&
+    isChatThinkingLevel(value.defaultThinkingLevel)
+      ? value.defaultThinkingLevel
+      : undefined
+  const defaultThinkingLevel =
+    declaredDefault && levels.includes(declaredDefault) ? declaredDefault : undefined
 
   return {
     id: value.id.trim(),
@@ -218,6 +210,7 @@ const parseModel = (value: unknown): ModelDefinition => {
     ...(cost ? { cost } : {}),
     ...(levels.length > 0 ? { thinkingLevels: levels } : {}),
     ...(thinkingLevelAliases ? { thinkingLevelAliases } : {}),
+    ...(defaultThinkingLevel ? { defaultThinkingLevel } : {}),
     ...(modalities ? { modalities } : {}),
   }
 }
@@ -345,13 +338,6 @@ const parseProvider = (value: unknown): ModelProviderConfig => {
   }
 
   const { baseUrl, protocol, auth } = parseEndpoint(value)
-
-  if (value.thinkingFormat !== undefined) {
-    throw new AppError('models.provider.thinkingFormatRemoved', undefined, {
-      detail: `thinkingFormat: ${describeValue(value.thinkingFormat)}`,
-    })
-  }
-
   const thinkingParams = parseThinkingParams(value.thinkingParams)
   const headers = parseProviderHeaders(value.headers)
   const imageApi = value.imageApi
@@ -456,11 +442,6 @@ export const parseProviderDraft = (value: unknown): ProviderDraft => {
   }
 
   const config = parseProvider(value)
-
-  if (config.models.length === 0) {
-    throw new AppError('models.draft.modelsRequired')
-  }
-
   let id: string | undefined
 
   if (value.id !== undefined && value.id !== null && value.id !== '') {

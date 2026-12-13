@@ -1,6 +1,6 @@
-export type SourceLayer = 'workspace' | 'global' | 'imported' | 'builtin'
+type SourceLayer = 'workspace' | 'global' | 'imported' | 'builtin'
 
-export type DiscoverySource = {
+type DiscoverySource = {
   path: string
   layer: SourceLayer
   /** The workspace a folder belongs to; absent for global, imported and built-in folders. */
@@ -25,11 +25,11 @@ export const workspaceSources = (
   )
 
 type FirstInput = {
-  /** The first entry wins, as `loadSkills` and the agent rows read the list. */
   winner: 'first'
   local: readonly LocalSource[]
   globalDir: string
   builtinDir: string
+  imported?: readonly string[]
 }
 
 type LastInput = {
@@ -54,6 +54,7 @@ export function sourceChain(input: FirstInput | LastInput): DiscoverySource[] {
     return [
       ...input.local.map((source) => ({ ...source, layer: 'workspace' as const })),
       { path: input.globalDir, layer: 'global' },
+      ...(input.imported ?? []).map((path) => ({ path, layer: 'imported' as const })),
       { path: input.builtinDir, layer: 'builtin' },
     ]
   }

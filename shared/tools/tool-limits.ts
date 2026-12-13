@@ -3,16 +3,16 @@
  * and the run engine reads the file directly, never seeing decoded defaults.
  */
 export const toolLimitDefaults = {
-  maxRounds: 64,
-  maxCalls: 128,
+  maxRounds: 128,
+  maxCalls: 256,
   maxExtensions: 3,
 } as const
 
 /** What the form will accept, and what a hand-edited file is clamped to. */
 export const toolLimitBounds = {
-  maxRounds: { min: 1, max: 200 },
-  maxCalls: { min: 1, max: 1000 },
-  maxExtensions: { min: 0, max: 10 },
+  maxRounds: { min: 1, max: 512 },
+  maxCalls: { min: 1, max: 1024 },
+  maxExtensions: { min: 0, max: 12 },
 } as const
 
 export type ToolLimit = keyof typeof toolLimitBounds

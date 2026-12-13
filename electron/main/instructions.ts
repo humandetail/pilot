@@ -1,5 +1,4 @@
 import type { Agent } from '../../shared/agents/profile.js'
-import type { NamedRoot } from '../../shared/chat/workspace-roots.js'
 import type {
   DiscoveredInstructionFile,
   InstructionChain,
@@ -9,11 +8,13 @@ import type {
 import type { PathSourceEntry } from '../../shared/settings/path-source.js'
 import type { SettingsWorkspace } from '../../shared/settings/workspaces.js'
 import { estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate'
-import { ipcMain, shell } from 'electron'
+import { ipcMain } from 'electron'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, sep } from 'node:path'
 import { canonicalPath } from '../../shared/chat/workspace-file.js'
+import { namedRootsOfPaths, type NamedRoot } from '../../shared/chat/workspace-labels.js'
+import { stripBom } from '../../shared/core/text-format.js'
 import { ipcChannels } from '../../shared/ipc/channels.js'
 import { workspaceInstructionFile } from '../../shared/settings/instructions.js'
 import { settingsKeys } from '../../shared/settings/settings-keys.js'
@@ -53,7 +54,7 @@ const sharedInstructionPath = (home: string) => join(home, '.agents', workspaceI
 /**
  * Offered on the first run. Only a missing key counts as "never set up": an empty list is a removal.
  */
-export const seedDefaultInstructionFile = () => {
+const seedDefaultInstructionFile = () => {
   if (currentSettings()[settingsKeys.instructions.files] !== undefined) {
     return
   }
@@ -76,9 +77,6 @@ const readText = (path: string): string | null => {
     return null
   }
 }
-
-/** An editor that writes a BOM would otherwise put it in front of the first rule. */
-const stripBom = (content: string) => (content.startsWith('\uFEFF') ? content.slice(1) : content)
 
 const contextFileOf = (dir: string): { path: string; content: string } | null => {
   for (const name of contextFileCandidates) {
@@ -350,11 +348,9 @@ const workspaceChain = (roots: readonly NamedRoot[]): DiscoveredInstructionFile[
  * Listing all of them keeps the page the same whichever workspace the window was opened from, and a
  * workspace with nothing of its own is left out.
  */
-export const discoveredInstructionFiles = (
-  workspaces: readonly SettingsWorkspace[],
-): InstructionChain[] =>
+const discoveredInstructionFiles = (workspaces: readonly SettingsWorkspace[]): InstructionChain[] =>
   workspaces.flatMap((workspace) => {
-    const files = workspaceChain(workspace.roots.map((path) => ({ label: basename(path), path })))
+    const files = workspaceChain(namedRootsOfPaths(workspace.roots))
 
     return files.length ? [{ workspace: { id: workspace.id, name: workspace.name }, files }] : []
   })
@@ -387,13 +383,6 @@ export const registerInstructions = () => {
         : [],
     ),
   )
-
-  // A file the row names may be gone; showing the folder unselected is still the useful reaction
-  ipcMain.handle(ipcChannels.instructions.reveal, (_event, path: unknown) => {
-    if (typeof path === 'string' && path) {
-      shell.showItemInFolder(path)
-    }
-  })
 
   ipcMain.handle(ipcChannels.instructions.discovered, (_event, workspaces: unknown) =>
     discoveredInstructionFiles(parseSettingsWorkspaces(workspaces)),

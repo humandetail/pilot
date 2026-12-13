@@ -43,7 +43,7 @@ import {
 } from './chat.js'
 import { dropCheckpointsFrom } from './checkpoints.js'
 import { forgetDraftImages, pruneDraftImages } from './draft-images.js'
-import { parseWorkspaceRoots, readWorkspaceRoots } from './workspace-file.js'
+import { parseWorkspaceRoots } from './workspace-file.js'
 
 /** Memory state added by the main process on the way out, never stored. */
 type ChatSessionRecord = Omit<ChatSessionSummary, 'running' | 'waiting'>
@@ -318,11 +318,7 @@ const availableOf = ({ kind, roots }: { kind: ChatContainerKind; roots: Workspac
 
 const containerOf = (row: ContainerRow): ChatContainer => {
   const kind = kindOf(row.kind)
-  const stored = rootsOf(row.roots)
-  // The workspace file is the source of truth, so a `folders` edit is picked up on the next read. An
-  // unreadable file falls back to what was stored when it was last readable.
-  const fresh = kind === 'workspace' && row.file ? readWorkspaceRoots(row.file) : null
-  const roots = fresh ?? stored
+  const roots = rootsOf(row.roots)
 
   return {
     id: row.id,
@@ -342,6 +338,14 @@ const liveContainerId = (db: DatabaseSync, id: string) =>
   id === defaultChatContainerId || db.prepare('select 1 from containers where id = ?').get(id)
     ? id
     : defaultChatContainerId
+
+export const readChatContainer = (id: string): ChatContainer | undefined => {
+  const row = chatDatabase()
+    .prepare(`select ${containerColumns} from containers where id = ?`)
+    .get(assertContainerId(id)) as ContainerRow | undefined
+
+  return row ? containerOf(row) : undefined
+}
 
 export const listChatContainers = (): ChatContainer[] =>
   (
@@ -405,10 +409,9 @@ export const removeChatContainer = (id: string) =>
       return
     }
 
-    db.prepare('update sessions set container_id = ? where container_id = ?').run(
-      defaultChatContainerId,
-      containerId,
-    )
+    db.prepare(
+      'update sessions set container_id = ?, system_prompt = null, prompt_stamp = null where container_id = ?',
+    ).run(defaultChatContainerId, containerId)
     db.prepare('update drafts set container_id = ? where container_id = ?').run(
       defaultChatContainerId,
       containerId,
@@ -441,6 +444,68 @@ export const renameChatContainer = (id: string, name: string): ChatContainer => 
   }
 
   return read()
+}
+
+const editableContainer = (id: string) => {
+  const containerId = assertContainerId(id)
+  const row = chatDatabase()
+    .prepare(`select ${containerColumns} from containers where id = ?`)
+    .get(containerId) as ContainerRow | undefined
+
+  if (!row || kindOf(row.kind) === 'default') {
+    throw new AppError('chat.containerMissing')
+  }
+
+  return row
+}
+
+const writeRoots = (row: ContainerRow, roots: WorkspaceRoot[]): ChatContainer =>
+  transaction(() => {
+    const db = chatDatabase()
+    const stored = { ...row, roots: JSON.stringify(roots) }
+
+    db.prepare('update containers set roots = ?, updated_at = ? where id = ?').run(
+      stored.roots,
+      new Date().toISOString(),
+      row.id,
+    )
+    db.prepare(
+      'update sessions set system_prompt = null, prompt_stamp = null where container_id = ?',
+    ).run(row.id)
+
+    return containerOf(stored)
+  })
+
+/** A folder joins the workspace; one already listed is left as it is. */
+export const addChatContainerRoot = (id: string, root: WorkspaceRoot): ChatContainer => {
+  const row = editableContainer(id)
+  const roots = rootsOf(row.roots)
+
+  if (roots.some((existing) => existing.path === root.path)) {
+    return containerOf(row)
+  }
+
+  roots.push(root)
+
+  return writeRoots(row, roots)
+}
+
+/** Only the root goes; the folder and everything in it stay on disk. */
+export const removeChatContainerRoot = (id: string, index: number): ChatContainer => {
+  const row = editableContainer(id)
+  const roots = rootsOf(row.roots)
+
+  if (roots.length <= 1) {
+    throw new AppError('chat.lastWorkspaceRoot')
+  }
+
+  if (!Number.isInteger(index) || index < 0 || index >= roots.length) {
+    throw new AppError('chat.invalid')
+  }
+
+  roots.splice(index, 1)
+
+  return writeRoots(row, roots)
 }
 
 const draftOf = (row: DraftRow | undefined): ChatDraft | undefined => {
@@ -536,10 +601,7 @@ const insertMessage = (db: DatabaseSync, message: NewMessage) => {
 /** Complete or absent: a half-written value reads as no compaction, so the full history replays. */
 const compactionOf = (row: SessionRow): ChatContextCompaction | undefined => {
   const estimated = row.context_estimated_tokens
-  const segments = parseCompactionSegments(row.context_summary, {
-    coveredSeq: row.context_compacted_seq,
-    createdAt: row.context_compacted_at,
-  })
+  const segments = parseCompactionSegments(row.context_summary)
 
   if (
     !segments ||
@@ -625,15 +687,6 @@ export const readSessionTitleAuto = (id: string): boolean | undefined => {
     .get(assertSessionId(id)) as { title_auto: number } | undefined
 
   return row ? row.title_auto === 1 : undefined
-}
-
-/** Just the timestamp a transcript export keys its cache on; no message rows are read. */
-export const sessionUpdatedAt = (id: string): string | undefined => {
-  const row = chatDatabase()
-    .prepare('select updated_at from sessions where id = ?')
-    .get(assertSessionId(id)) as { updated_at: string } | undefined
-
-  return row?.updated_at
 }
 
 /** Its parts exist before the run ends, which is what a live window reads. */
@@ -921,7 +974,13 @@ export const readSessionPromptStamp = (id: string): string | null => {
   return row?.prompt_stamp ?? null
 }
 
-/** Only legal while the conversation has no run in flight. */
+/**
+ * Only legal while the conversation has no run in flight. The one invalidation entry for frozen
+ * context: any write that changes what the frozen columns were built from (agent switch, container
+ * move) must call this in the same transaction, or the next run replays a stale prefix silently.
+ * Model/effort swaps deliberately do not call it — they do not change the tool snapshot, and the
+ * prompt stamp already rebuilds a stale system prompt.
+ */
 export const clearSessionFrozenContext = (id: string) => {
   chatDatabase()
     .prepare(
@@ -1081,7 +1140,7 @@ export const readChatDraft = (id: string): ChatDraft | undefined =>
       .get(assertSessionId(id)) as DraftRow | undefined,
   )
 
-/** An empty box with no agent picked drops the row; the workspace is written on the insert only. */
+/** An empty box with no agent picked drops the row. */
 export const saveChatDraft = (
   id: string,
   html: string,
@@ -1104,7 +1163,8 @@ export const saveChatDraft = (
     `insert into drafts (id, container_id, agent_id, model, html, created_at, updated_at)
      values (?, ?, ?, ?, ?, ?, ?)
      on conflict (id) do update
-       set agent_id = excluded.agent_id, model = excluded.model, html = excluded.html,
+       set container_id = excluded.container_id,
+           agent_id = excluded.agent_id, model = excluded.model, html = excluded.html,
            updated_at = excluded.updated_at`,
   ).run(
     sessionId,
@@ -1948,6 +2008,7 @@ export const beginRegenerateRun = (input: { sessionId: string; runId: string }) 
          where id = ? and session_id = ?`,
     ).run(now, index, count, sessionId, sessionId, last.id, sessionId)
 
+    db.prepare('update messages set finished = 0 where id = ?').run(last.id)
     db.prepare('insert into runs (id, session_id, message_id, started_at) values (?, ?, ?, ?)').run(
       input.runId,
       sessionId,
@@ -2047,6 +2108,7 @@ export const beginContinueRun = (input: { sessionId: string; runId: string }) =>
 
     const now = new Date().toISOString()
 
+    db.prepare('update messages set finished = 0 where id = ?').run(last.id)
     db.prepare('insert into runs (id, session_id, message_id, started_at) values (?, ?, ?, ?)').run(
       input.runId,
       sessionId,
@@ -2056,12 +2118,13 @@ export const beginContinueRun = (input: { sessionId: string; runId: string }) =>
 
     touchSession(db, sessionId)
 
-    // So the reply keeps one set of totals and one rate across both halves of its text
+    // So the reply keeps one set of totals, one rate and one duration across both halves of its text
     return {
       replyId: last.id,
       parts: parseChatParts(last.parts) ?? [],
       usage: usageOf(last),
       ...(typeof last.response_ms === 'number' ? { responseMs: last.response_ms } : {}),
+      ...(typeof last.duration_ms === 'number' ? { durationMs: last.duration_ms } : {}),
     }
   })
 
@@ -2194,21 +2257,22 @@ export const startSession = (input: StartSessionInput) => {
  * A tool output or a thinking block never reaches the transcript, so this is where the text lives and
  * what lets a recovered reply show its steps. Replaced whole.
  */
-export const saveReplyParts = (runId: string, parts: readonly ChatPart[]) => {
-  const db = chatDatabase()
-  const row = db.prepare('select message_id from runs where id = ?').get(runId) as
-    | { message_id: string }
-    | undefined
+export const saveReplyParts = (runId: string, parts: readonly ChatPart[]) =>
+  transaction(() => {
+    const db = chatDatabase()
+    const row = db.prepare('select message_id from runs where id = ?').get(runId) as
+      | { message_id: string }
+      | undefined
 
-  if (!row) {
-    return
-  }
+    if (!row) {
+      return
+    }
 
-  db.prepare('update messages set parts = ? where id = ?').run(
-    storeParts(db, row.message_id, parts, 'merge'),
-    row.message_id,
-  )
-}
+    db.prepare('update messages set parts = ? where id = ?').run(
+      storeParts(db, row.message_id, parts, 'merge'),
+      row.message_id,
+    )
+  })
 
 /**
  * Written at every round boundary: the transcript is the history the next turn replays, never rebuilt

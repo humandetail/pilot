@@ -8,6 +8,8 @@ import type {
   ChatImage,
   ChatLimitDecision,
   ChatModelRef,
+  ChatPromptInfo,
+  ChatQueuedPromptContent,
   ChatRollbackOutcome,
   ChatRollbackPreview,
   ChatRollbackRestore,
@@ -18,6 +20,7 @@ import type {
   ChatModelCatalog,
   ModelChoice,
 } from '../../shared/chat/chat.js'
+import type { NamedRoot } from '../../shared/chat/workspace-labels.js'
 import type {
   ModelDefinition,
   ModelProvider,
@@ -31,6 +34,7 @@ import { isAgentId } from '../../shared/agents/profile.js'
 import { reclaimSpace } from '../../shared/chat/chat-db.js'
 import {
   addChatContainer,
+  addChatContainerRoot,
   archiveChatSession,
   beginRun,
   deleteChatSession,
@@ -42,11 +46,14 @@ import {
   readChatMessage,
   readChatSession,
   readMessageImage,
+  readSessionSystemPrompt,
+  readSessionToolNames,
   addMessageUsage,
   readToolImages,
   replaceToolImages,
   recoverInterruptedRuns,
   removeChatContainer,
+  removeChatContainerRoot,
   renameChatContainer,
   renameChatSession,
   saveChatDraft,
@@ -54,6 +61,7 @@ import {
   startSession,
   updateSessionEffort,
   updateSessionModel,
+  updateSessionTodos,
   beginEditRun,
   beginContinueRun,
   beginRegenerateRun,
@@ -64,6 +72,7 @@ import {
   type ChatArchive,
 } from '../../shared/chat/chat-store.js'
 import {
+  chatImageBytesOf,
   chatSessionIdPattern,
   isChatEffortLevel,
   isChatImageMimeType,
@@ -74,9 +83,10 @@ import {
 } from '../../shared/chat/chat.js'
 import { readDraftImages, writeDraftImages } from '../../shared/chat/draft-images.js'
 import { canonicalPath, readWorkspaceRoots } from '../../shared/chat/workspace-file.js'
-import { namedRootsOrHome, type NamedRoot } from '../../shared/chat/workspace-roots.js'
+import { namedRootsOrHome } from '../../shared/chat/workspace-roots.js'
 import { AppError } from '../../shared/core/app-error.js'
 import { isRecord, messageOf } from '../../shared/core/guards.js'
+import { isBase64 } from '../../shared/core/image-bytes.js'
 import { redactSecrets } from '../../shared/core/redact.js'
 import { CredentialError } from '../../shared/credentials/credential-store.js'
 import { ipcChannels } from '../../shared/ipc/channels.js'
@@ -91,6 +101,14 @@ import { answerApproval } from './chat-approval.js'
 import { answerLimit } from './chat-limits.js'
 import { answerQuestion } from './chat-questions.js'
 import {
+  enqueuePrompt,
+  enqueuePromptFirst,
+  promoteQueuedPrompt,
+  removeQueuedPrompt,
+  shiftQueuedPrompt,
+  unshiftQueuedPrompt,
+} from './chat-queue.js'
+import {
   abortRun,
   beginTurn,
   broadcastContainers,
@@ -100,6 +118,7 @@ import {
   dropRun,
   emitMessages,
   emitMessagesReset,
+  emitQueue,
   emitSession,
   emitState,
   isBusy,
@@ -107,6 +126,8 @@ import {
   regenerateChatTitle,
   releaseRun,
   setActiveSession,
+  setQueueDrain,
+  setRunError,
   stateOf,
   type ChatRun,
 } from './chat-run.js'
@@ -118,11 +139,13 @@ import { copyChatImage, saveChatImage } from './downloads.js'
 import { dispatch } from './hooks/dispatch.js'
 import { emitHookEvent } from './hooks/emit.js'
 import { clearSessionHooks, resetSessionStart } from './hooks/session-hooks.js'
-import { drawPicture } from './image-draw.js'
+import { drawPicture, readReferenceImages } from './image-draw.js'
 import { readMessageThumb } from './image-thumbs.js'
 import { forgetInstructionAnnouncements } from './instructions.js'
 import { logError, logInfo, logWarn } from './log.js'
+import { promptSkills } from './system-prompt.js'
 import { forgetLoadedTools } from './tools/index.js'
+import { createPathResolver } from './tools/paths.js'
 
 /**
  * The IPC surface of the chat: one handler per channel, validating its input and calling the store or
@@ -143,6 +166,21 @@ const workspaceRootsOf = (containerId: string | undefined): NamedRoot[] =>
     listChatContainers().find((entry) => entry.id === containerId)?.roots ?? [],
     defaultWorkspacePath(),
   )
+
+/** What the conversation's next request carries as its fixed prefix, without building it. */
+const promptInfoOf = (id: string): ChatPromptInfo | null => {
+  if (!readSession(id)) {
+    return null
+  }
+
+  const systemPrompt = readSessionSystemPrompt(id)
+
+  return {
+    systemPrompt,
+    tools: readSessionToolNames(id) ?? [],
+    skills: promptSkills(systemPrompt),
+  }
+}
 
 const load = (id: string): ChatSession => {
   const session = readSession(id)
@@ -297,8 +335,6 @@ const asDisplay = (value: unknown, prompt: string) => {
   return display && display !== prompt ? display : undefined
 }
 
-const base64Pattern = /^[A-Za-z0-9+/]+={0,2}$/
-
 /** From the renderer's clipboard, so validated here: an endpoint rejects a bad or oversized one late. */
 const asImages = (value: unknown): ChatImage[] => {
   if (value === undefined) {
@@ -314,8 +350,8 @@ const asImages = (value: unknown): ChatImage[] => {
       !isRecord(entry) ||
       typeof entry.data !== 'string' ||
       !isChatImageMimeType(entry.mimeType) ||
-      !base64Pattern.test(entry.data) ||
-      Math.ceil((entry.data.length * 3) / 4) > maxChatImageBytes
+      !isBase64(entry.data) ||
+      chatImageBytesOf(entry.data) > maxChatImageBytes
     ) {
       throw invalidRequest('images')
     }
@@ -328,7 +364,7 @@ const asImages = (value: unknown): ChatImage[] => {
   })
 
   // Per-file limits do not add up to a request an endpoint will take; this one fails here instead
-  const total = images.reduce((sum, image) => sum + Math.ceil((image.data.length * 3) / 4), 0)
+  const total = images.reduce((sum, image) => sum + chatImageBytesOf(image.data), 0)
 
   if (total > maxChatImagesTotalBytes) {
     throw new AppError('chat.imagesTooLarge')
@@ -404,7 +440,7 @@ const containerFromPath = (kind: 'folder' | 'workspace', target: string): ChatCo
       ? addChatContainer({
           kind: 'folder',
           name: basename(target) || target,
-          roots: [{ path: target, name: null }],
+          roots: [{ path: canonicalPath(target), name: null }],
           file: null,
         })
       : addChatContainer({
@@ -475,6 +511,55 @@ const pickContainer = async (kind: unknown): Promise<ChatContainer | null> => {
   return picked ? containerFromPath(kind, picked) : null
 }
 
+const addContainerRoot = async (value: unknown): Promise<ChatContainer | null> => {
+  const id = asId(value, 'container id')
+  const [picked] = await pickPaths({ properties: ['openDirectory'] })
+
+  if (!picked) {
+    return null
+  }
+
+  let container: ChatContainer
+
+  try {
+    const added = canonicalPath(picked)
+    const before = listChatContainers().find((entry) => entry.id === id)?.roots.length ?? 0
+    container = addChatContainerRoot(id, { path: added, name: null })
+
+    if (container.roots.length > before) {
+      emitHookEvent(
+        'DirectoryAdded',
+        { hook_event_name: 'DirectoryAdded', source: 'workspace_add', path: added },
+        { cwd: added, roots: container.roots.map((root) => root.path) },
+      )
+    }
+  } catch (error) {
+    throw failedFrom(error)
+  }
+
+  broadcastContainers()
+
+  return container
+}
+
+const removeContainerRoot = (value: unknown, index: unknown): ChatContainer => {
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) {
+    throw invalidRequest('root index')
+  }
+
+  let container: ChatContainer
+
+  try {
+    container = removeChatContainerRoot(asId(value, 'container id'), index)
+  } catch (error) {
+    throw failedFrom(error)
+  }
+
+  broadcastContainers()
+
+  return container
+}
+
 /** Only the names travel to the renderer: the wire value is the main process's business. */
 const thinkingLabelsOf = (model: ModelDefinition): ChatThinkingLabels => {
   const labels: ChatThinkingLabels = {}
@@ -500,6 +585,7 @@ const catalog = (): ChatModelCatalog => {
       modelName: model.name ?? model.id,
       thinkingLevels: model.thinkingLevels ?? [],
       thinkingLevelLabels: thinkingLabelsOf(model),
+      ...(model.defaultThinkingLevel ? { defaultThinkingLevel: model.defaultThinkingLevel } : {}),
       ...modelLimitsOf(model),
       ...(model.cost ? { cost: model.cost } : {}),
       available:
@@ -570,20 +656,25 @@ const regenerateImage = async (messageId: string, partId: string): Promise<void>
   imageRedraws.set(key, controller)
 
   try {
+    const images = params.images?.length
+      ? await readReferenceImages(
+          params.images,
+          createPathResolver(workspaceRootsOf(readSession(found.sessionId)?.containerId)),
+        )
+      : []
     const result = await drawPicture(params.prompt, {
+      ...(images.length > 0 ? { images } : {}),
       ...(params.aspectRatio ? { aspectRatio: params.aspectRatio } : {}),
       ...(params.size ? { size: params.size } : {}),
       signal: controller.signal,
     })
 
-    // A redraw spends tokens too, and they belong to the reply the picture sits in
-    if (result.request) {
-      addMessageUsage(messageId, result.request)
+    if (controller.signal.aborted || isBusy(found.sessionId)) {
+      return
     }
 
-    // A cancel after the provider answered keeps the cost, but not the picture nobody asked for
-    if (controller.signal.aborted) {
-      return
+    if (result.request) {
+      addMessageUsage(messageId, result.request)
     }
 
     if (result.images.length === 0 || !replaceToolImages(messageId, partId, result.images, found)) {
@@ -663,14 +754,10 @@ const send = async (
   const body = asPrompt(text, attached.length > 0)
   const shown = asDisplay(display, body)
 
-  if (isBusy(id)) {
-    throw new AppError('chat.busy')
-  }
-
-  const session = load(id)
-  const hookContext = await submitHooks(id, body)
-
   return withRunClaim(id, async (run) => {
+    const session = load(id)
+    const hookContext = await submitHooks(id, body)
+
     if (hookContext) {
       run.hookContext.push(hookContext)
     }
@@ -696,6 +783,151 @@ const send = async (
   })
 }
 
+/** Starts the prompt a session queued while its last run was still working. */
+const drainSessionQueue = async (id: string) => {
+  if (isBusy(id)) {
+    return
+  }
+
+  const prompt = shiftQueuedPrompt(id)
+
+  if (!prompt) {
+    return
+  }
+
+  try {
+    await send(id, prompt.text, prompt.images, prompt.display)
+  } catch (error) {
+    // It stays queued: the user can fix the model or key, or take it back into the box
+    unshiftQueuedPrompt(id, prompt)
+    setRunError(id, error)
+    emitQueue(id)
+    logError('chat', 'failed to send a queued prompt', error)
+  }
+}
+
+/** A prompt sent while the run streams: queued for its end, or started at once if it already ended. */
+const enqueue = async (id: string, text: unknown, images: unknown, display: unknown) => {
+  const attached = asImages(images)
+  const body = asPrompt(text, attached.length > 0)
+  const shown = asDisplay(display, body)
+
+  if (!isBusy(id)) {
+    await send(id, body, attached, shown)
+
+    return
+  }
+
+  enqueuePrompt(id, {
+    id: randomUUID(),
+    text: body,
+    ...(shown ? { display: shown } : {}),
+    images: attached,
+  })
+  emitQueue(id)
+}
+
+/** Stops the run and puts this prompt at the front, so it answers before anything already waiting. */
+const interject = async (
+  id: string,
+  text: unknown,
+  images: unknown,
+  display: unknown,
+): Promise<boolean> => {
+  const attached = asImages(images)
+  const body = asPrompt(text, attached.length > 0)
+  const shown = asDisplay(display, body)
+
+  if (!isBusy(id)) {
+    await send(id, body, attached, shown)
+
+    return false
+  }
+
+  enqueuePromptFirst(id, {
+    id: randomUUID(),
+    text: body,
+    ...(shown ? { display: shown } : {}),
+    images: attached,
+  })
+  emitQueue(id)
+
+  const stopping = abortRun(id, 'afterThinking')
+
+  // The run ended as the stop arrived; there is no settle left to drain what is waiting
+  if (!stopping) {
+    void drainSessionQueue(id)
+  }
+
+  return stopping
+}
+
+const removeQueued = (id: string, promptId: string) => {
+  load(id)
+
+  if (removeQueuedPrompt(id, promptId)) {
+    emitQueue(id)
+  }
+}
+
+/** Takes a prompt back into the box; its pictures come with it, unlike in the state. */
+const takeQueued = (id: string, promptId: string): ChatQueuedPromptContent | null => {
+  load(id)
+
+  const prompt = removeQueuedPrompt(id, promptId)
+
+  if (!prompt) {
+    return null
+  }
+
+  emitQueue(id)
+
+  return {
+    text: prompt.text,
+    ...(prompt.display ? { display: prompt.display } : {}),
+    images: [...prompt.images],
+  }
+}
+
+const sendQueuedNow = async (id: string, promptId: string): Promise<boolean> => {
+  load(id)
+
+  if (!isBusy(id)) {
+    const prompt = removeQueuedPrompt(id, promptId)
+
+    if (!prompt) {
+      return false
+    }
+
+    emitQueue(id)
+
+    try {
+      await send(id, prompt.text, prompt.images, prompt.display)
+    } catch (error) {
+      unshiftQueuedPrompt(id, prompt)
+      emitQueue(id)
+      throw error
+    }
+
+    return false
+  }
+
+  // It becomes the head so the run's own end sends it first
+  if (!promoteQueuedPrompt(id, promptId)) {
+    return false
+  }
+
+  emitQueue(id)
+
+  const stopping = abortRun(id, 'afterThinking')
+
+  if (!stopping) {
+    void drainSessionQueue(id)
+  }
+
+  return stopping
+}
+
 /**
  * First message of a draft: the session row is created in the same transaction, so an
  * opened-but-unused conversation never exists as a session.
@@ -717,19 +949,13 @@ const start = async (
   // A file deleted between the pick and the send falls back to the built-in behaviour
   const agent = asAgentId(agentId, roots)
 
-  if (isBusy(id)) {
-    throw new AppError('chat.busy')
-  }
-
-  // Already a session (a second submit, or an id restored after a restart) is an ordinary send:
-  // re-creating it would discard the model the conversation is actually using.
   if (readSession(id)) {
     return send(id, body, attached, shown)
   }
 
-  const hookContext = await submitHooks(id, body)
-
   return withRunClaim(id, async (run) => {
+    const hookContext = await submitHooks(id, body)
+
     if (hookContext) {
       run.hookContext.push(hookContext)
     }
@@ -810,6 +1036,10 @@ const continueReply = async (id: string): Promise<ChatSessionState> => {
 
     if (begun.responseMs) {
       run.resumeResponseMs = begun.responseMs
+    }
+
+    if (begun.durationMs !== undefined) {
+      run.resumeDurationMs = begun.durationMs
     }
 
     return beginTurn(load(id), runId, run, providers, provider, 'append')
@@ -931,7 +1161,7 @@ const rollback = (id: string, messageId: string, restore: unknown): ChatRollback
   const applied =
     mode === 'conversation' ? { restored: 0, deleted: 0, failed: [] } : applyRollback(plan)
 
-  if (mode !== 'code') {
+  if (mode !== 'code' && applied.failed.length === 0) {
     try {
       rollbackToPrompt({ sessionId: id, messageId })
     } catch (error) {
@@ -1002,9 +1232,14 @@ const setModel = async (id: string, ref: ChatModelRef): Promise<ChatSessionState
     throw new AppError('hooks.modelSwitchBlocked', { reason: pre.blockReason })
   }
 
-  session.model = ref
+  if (isBusy(id)) {
+    throw new AppError('chat.busy')
+  }
+
+  const fresh = load(id)
+  fresh.model = ref
   updateSessionModel(id, ref)
-  emitSession(session)
+  emitSession(fresh)
   broadcastSessions()
   emitHookEvent(
     'PostModelSwitch',
@@ -1012,7 +1247,7 @@ const setModel = async (id: string, ref: ChatModelRef): Promise<ChatSessionState
     { sessionId: id, cwd: roots[0].path, roots: roots.map((root) => root.path) },
   )
 
-  return stateOf(session)
+  return stateOf(fresh)
 }
 
 const setEffort = (id: string, value: unknown): ChatSessionState => {
@@ -1162,6 +1397,8 @@ const importChat = async (fallbackTitle: unknown): Promise<string | null> => {
 }
 
 export const registerChatSessions = () => {
+  setQueueDrain((id) => void drainSessionQueue(id))
+
   // Before any window exists: a lease left open by a dead process becomes an interrupted reply, so the
   // first list the renderer reads is already the recovered one.
   try {
@@ -1188,6 +1425,12 @@ export const registerChatSessions = () => {
   ipcMain.handle(ipcChannels.chat.addContainer, (_event, kind: unknown) => pickContainer(kind))
   ipcMain.handle(ipcChannels.chat.addContainerPath, (_event, path: unknown) =>
     addContainerByPath(path),
+  )
+
+  ipcMain.handle(ipcChannels.chat.addContainerRoot, (_event, id: unknown) => addContainerRoot(id))
+
+  ipcMain.handle(ipcChannels.chat.removeContainerRoot, (_event, id: unknown, index: unknown) =>
+    removeContainerRoot(id, index),
   )
 
   ipcMain.handle(ipcChannels.chat.removeContainer, (_event, value: unknown) => {
@@ -1220,6 +1463,8 @@ export const registerChatSessions = () => {
 
     return session ? stateOf(session) : null
   })
+
+  ipcMain.handle(ipcChannels.chat.prompt, (_event, value: unknown) => promptInfoOf(asId(value)))
 
   // Ids are matched against the row rather than validated: an unknown one simply answers nothing
   ipcMain.handle(ipcChannels.chat.image, (_event, messageId: unknown, partId: unknown) =>
@@ -1257,23 +1502,27 @@ export const registerChatSessions = () => {
     },
   )
 
-  // The "before" side of a turn's diff: a checkpoint file, or HEAD for one git saw change while clean
+  // The "before" side of a turn's diff: the file as the turn's checkpoint found it
   ipcMain.handle(
     ipcChannels.chat.turnBefore,
-    (_event, sessionId: unknown, seq: unknown, path: unknown, base: unknown) =>
+    (_event, sessionId: unknown, seq: unknown, path: unknown) =>
       typeof sessionId === 'string' && typeof seq === 'number' && typeof path === 'string'
-        ? turnBefore(sessionId, seq, path, base === 'head' ? 'head' : undefined)
+        ? turnBefore(sessionId, seq, path)
         : null,
   )
 
   ipcMain.handle(ipcChannels.chat.markRead, (_event, value: unknown) => {
+    let changed = false
+
     try {
-      markSessionRead(asId(value))
+      changed = Number(markSessionRead(asId(value)).changes) > 0
     } catch (error) {
       throw failedFrom(error)
     }
 
-    broadcastSessions()
+    if (changed) {
+      broadcastSessions()
+    }
   })
 
   // Reported on navigation only, and a lost report is corrected by the next one, so it needs no reply
@@ -1362,6 +1611,30 @@ export const registerChatSessions = () => {
     ipcChannels.chat.send,
     (_event, value: unknown, text: unknown, images: unknown, display: unknown) =>
       send(asId(value), text, images, display),
+  )
+
+  ipcMain.handle(
+    ipcChannels.chat.enqueue,
+    (_event, value: unknown, text: unknown, images: unknown, display: unknown) =>
+      enqueue(asId(value), text, images, display),
+  )
+
+  ipcMain.handle(
+    ipcChannels.chat.interject,
+    (_event, value: unknown, text: unknown, images: unknown, display: unknown) =>
+      interject(asId(value), text, images, display),
+  )
+
+  ipcMain.handle(ipcChannels.chat.removeQueued, (_event, value: unknown, promptId: unknown) =>
+    removeQueued(asId(value), asId(promptId, 'queued prompt id')),
+  )
+
+  ipcMain.handle(ipcChannels.chat.takeQueued, (_event, value: unknown, promptId: unknown) =>
+    takeQueued(asId(value), asId(promptId, 'queued prompt id')),
+  )
+
+  ipcMain.handle(ipcChannels.chat.sendQueuedNow, (_event, value: unknown, promptId: unknown) =>
+    sendQueuedNow(asId(value), asId(promptId, 'queued prompt id')),
   )
 
   ipcMain.handle(ipcChannels.chat.regenerate, (_event, value: unknown) => regenerate(asId(value)))
@@ -1474,6 +1747,21 @@ export const registerChatSessions = () => {
     broadcastSessions()
     // The window that has the renamed conversation on screen reads the title from its state, not
     // from the list
+    emitSession(session)
+  })
+
+  ipcMain.handle(ipcChannels.chat.clearTodos, (_event, value: unknown) => {
+    const id = asId(value)
+    let session: ChatSession
+
+    try {
+      session = load(id)
+      updateSessionTodos(id, [])
+    } catch (error) {
+      throw failedFrom(error)
+    }
+
+    session.todos = []
     emitSession(session)
   })
 

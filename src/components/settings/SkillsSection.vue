@@ -14,10 +14,7 @@ import SettingRow from './SettingRow.vue'
 import SettingsSection from './SettingsSection.vue'
 import SkillDownloadModal from './SkillDownloadModal.vue'
 
-// Three layers: the imported sources with their switches, then every skill the prompt can hold,
-// grouped by who sees it; a workspace's `.agents/skills` only reaches that workspace.
-
-const { t } = useI18n()
+const { t, te } = useI18n()
 
 const { entries, paths, error, run, add, remove, toggle } = usePathSources(
   'skillSources',
@@ -33,6 +30,16 @@ const removing = ref('')
 
 const workspaces = useSettingsWorkspaces()
 
+const descriptionOf = (skill: SkillRow) => {
+  const key = `chat.builtin.${skill.name}`
+
+  return skill.readonly && te(key) ? t(key) : skill.description
+}
+
+// The build's skills ship inside the app bundle, so the switch says why it stays on
+const switchHintOf = (skill: SkillRow) =>
+  skill.readonly ? t('settings.skills.builtinLocked') : t('settings.skills.discoverable')
+
 const filteredRows = computed(() => {
   const q = query.value.trim().toLowerCase()
 
@@ -41,7 +48,7 @@ const filteredRows = computed(() => {
   }
 
   return rows.value.filter((skill) =>
-    `${skill.name} ${skill.description} ${skill.path}`.toLowerCase().includes(q),
+    `${skill.name} ${descriptionOf(skill)} ${skill.path}`.toLowerCase().includes(q),
   )
 })
 
@@ -58,11 +65,16 @@ type SkillGroup = { key: string; title: string; rows: SkillRow[] }
 
 const headingOf = useGroupTitle()
 
-// Rows arrive already in display order, so grouping only has to keep it
 const groups = computed<SkillGroup[]>(() => {
+  const builtin: SkillGroup = { key: 'builtin', title: '', rows: [] }
   const grouped = new Map<string, SkillGroup>()
 
   for (const row of filteredRows.value) {
+    if (row.readonly) {
+      builtin.rows.push(row)
+      continue
+    }
+
     const key = row.workspace?.id ?? ''
     let group = grouped.get(key)
 
@@ -74,10 +86,14 @@ const groups = computed<SkillGroup[]>(() => {
     group.rows.push(row)
   }
 
-  return [...grouped.values()].map((group) => ({
+  const rest = [...grouped.values()].map((group) => ({
     ...group,
     title: headingOf(group.title, group.rows.length),
   }))
+
+  return builtin.rows.length
+    ? [{ ...builtin, title: headingOf(t('settings.skills.builtin'), builtin.rows.length) }, ...rest]
+    : rest
 })
 
 // A source's switch changes which files are read, so the key includes it beside the rows and workspaces.
@@ -149,10 +165,11 @@ const sourceMetaOf = (path: string) => {
 const { panel } = usePanesContext()
 
 const reveal = (path: string) => {
-  void api?.skills.reveal(path)
+  void api?.files.reveal(path)
 }
 
-const preview = (path: string) => panel.open({ kind: 'file', path })
+const preview = (skill: SkillRow) =>
+  panel.open({ kind: 'file', path: skill.path, internal: skill.readonly })
 </script>
 
 <template>
@@ -179,14 +196,14 @@ const preview = (path: string) => panel.open({ kind: 'file', path })
       </PButton>
     </template>
 
-    <PNote v-if="error" variant="error" :text="error" />
+    <PAlert v-if="error" variant="error" :text="error" />
 
     <SettingRow
       class="p-0!"
       :label="t('settings.skills.discoverAll.label')"
       :description="t('settings.skills.discoverAll.hint')"
     >
-      <PToggle
+      <PSwitch
         :model-value="allDiscoverable"
         :disabled="!writableRows.length"
         :aria-label="t('settings.skills.discoverAll.label')"
@@ -194,16 +211,16 @@ const preview = (path: string) => panel.open({ kind: 'file', path })
       />
     </SettingRow>
 
-    <PNote v-if="!loading && !entries.length && !rows.length" :text="t('settings.skills.empty')" />
+    <PAlert v-if="!loading && !entries.length && !rows.length" :text="t('settings.skills.empty')" />
 
     <div v-if="entries.length || rows.length" class="flex flex-col gap-2">
-      <PSearchInput
+      <PInputSearch
         v-model="query"
         :placeholder="t('settings.skills.search')"
         :aria-label="t('settings.skills.search')"
       />
 
-      <PConfirmPopover
+      <PPopconfirm
         v-if="entries.length"
         trigger-selector="[data-remove-source]"
         class="w-full"
@@ -223,7 +240,7 @@ const preview = (path: string) => panel.open({ kind: 'file', path })
             :description="sourceMetaOf(entry.path)"
           >
             <template #default>
-              <PToggle :model-value="entry.enabled" @change="toggle(entry.path, $event)" />
+              <PSwitch :model-value="entry.enabled" @change="toggle(entry.path, $event)" />
 
               <PButton
                 icon-only
@@ -256,7 +273,7 @@ const preview = (path: string) => panel.open({ kind: 'file', path })
             </template>
           </SettingRow>
         </div>
-      </PConfirmPopover>
+      </PPopconfirm>
 
       <div v-for="group in groups" :key="group.key" class="flex flex-col gap-2">
         <h3 class="text-xs font-medium text-foreground-secondary">{{ group.title }}</h3>
@@ -266,28 +283,29 @@ const preview = (path: string) => panel.open({ kind: 'file', path })
             v-for="skill in group.rows"
             :key="skill.path"
             :label="skill.name"
-            :description="skill.description"
+            :description="descriptionOf(skill)"
           >
             <template #badge>
-              <PBadge
+              <PTag
                 v-if="skill.disableModelInvocation"
                 variant="gray-subtle"
                 :title="t('settings.skills.manualOnly')"
               >
                 <ITablerHandFinger />
-              </PBadge>
+              </PTag>
             </template>
 
             <template #default>
-              <PToggle
+              <PSwitch
                 :model-value="!skill.disableModelInvocation"
                 :disabled="skill.readonly"
-                :title="t('settings.skills.discoverable')"
-                :aria-label="t('settings.skills.discoverable')"
+                :title="switchHintOf(skill)"
+                :aria-label="switchHintOf(skill)"
                 @change="setDiscoverable(skill.path, $event)"
               />
 
               <PButton
+                v-if="!skill.readonly"
                 icon-only
                 size="xs"
                 variant="ghost"
@@ -304,20 +322,25 @@ const preview = (path: string) => panel.open({ kind: 'file', path })
                 variant="ghost"
                 :title="t('settings.preview')"
                 :aria-label="t('settings.preview')"
-                @click="preview(skill.path)"
+                @click="preview(skill)"
               >
                 <ITablerEye />
               </PButton>
             </template>
 
             <template #note>
-              <p class="text-xs break-all text-foreground-secondary">{{ skill.path }}</p>
+              <p v-if="!skill.readonly" class="text-xs break-all text-foreground-secondary">
+                {{ skill.path }}
+              </p>
+              <p v-if="skill.shadowedBy" class="text-xs text-foreground-secondary">
+                {{ t('settings.skills.shadowedBy') }}
+              </p>
             </template>
           </SettingRow>
         </div>
       </div>
 
-      <PNote v-if="!filteredRows.length" :text="t('settings.skills.noMatch')" />
+      <PAlert v-if="!filteredRows.length" :text="t('settings.skills.noMatch')" />
     </div>
   </SettingsSection>
 

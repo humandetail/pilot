@@ -13,6 +13,8 @@ import type {
   ChatImage,
   ChatLimitDecision,
   ChatModelRef,
+  ChatPromptInfo,
+  ChatQueuedPromptContent,
   ChatRollbackOutcome,
   ChatRollbackPreview,
   ChatRollbackRestore,
@@ -45,6 +47,7 @@ import type { InstructionChain, InstructionFileInfo } from '../settings/instruct
 import type { FileState, Settings, SettingsPatch } from '../settings/settings-schema.js'
 import type {
   RemoteSkillCatalog,
+  SkillExpandRequest,
   SkillInstallRequest,
   SkillRow,
   SkillSourceInfo,
@@ -76,8 +79,8 @@ export type BrowserPanelState = {
   canShare: boolean
 }
 
-/** Where the panel's page area is, in the window's own coordinates. */
-export type BrowserBounds = { x: number; y: number; width: number; height: number }
+/** Shared by main process (`will-attach-webview` / `session`) and renderer (`<webview partition>`). */
+export const browserPartition = 'persist:pilot-browser'
 
 /** The "before" side of a turn's diff, read from the checkpoint the turn left behind. */
 export type TurnFileBefore = {
@@ -126,11 +129,12 @@ export type ElectronApi = {
     select: (tab: string) => Promise<BrowserPanelState>
     close: (tab: string) => Promise<BrowserPanelState>
     share: (tab: string) => Promise<BrowserPanelState>
-    /** The page area's rectangle, or null when the panel is hidden. */
-    setBounds: (bounds: BrowserBounds | null) => void
+    /** Binds a mounted `<webview>` guest `WebContents` id to its main-process tab. */
+    attach: (tab: string, webContentsId: number) => void
+    /** Whether the browser panel is currently on screen, used to track background guest tabs. */
+    setVisible: (visible: boolean) => void
     onState: (callback: (state: BrowserPanelState) => void) => () => void
     onReveal: (callback: (tab: string) => void) => () => void
-    onConceal: (callback: () => void) => () => void
   }
   cli: {
     status: () => Promise<boolean>
@@ -190,7 +194,6 @@ export type ElectronApi = {
     inspect: (paths: string[]) => Promise<InstructionFileInfo[]>
     /** Each listed workspace's chain, weakest first; one that discovers nothing is left out. */
     discovered: (workspaces: SettingsWorkspace[]) => Promise<InstructionChain[]>
-    reveal: (path: string) => Promise<void>
   }
   sources: {
     /** Moves a listed instruction, skill or command source to the system trash; an unlisted path is refused. */
@@ -206,7 +209,8 @@ export type ElectronApi = {
     discoverable: (path: string, discoverable: boolean) => Promise<void>
     /** The same write for every listed file; one that cannot be rewritten is skipped. */
     discoverableAll: (paths: string[], discoverable: boolean) => Promise<void>
-    reveal: (path: string) => Promise<void>
+    /** The message `/name` sends: the body read here, so a failed read is a message the user sees. */
+    expand: (request: SkillExpandRequest) => Promise<{ text: string }>
     /** The skills a source offers, without writing anything; several is a list, not an error. */
     preview: (source: string) => Promise<RemoteSkillCatalog>
     /** Installs the chosen skills into `~/.agents/skills` or one workspace's `.agents/skills`. */
@@ -231,7 +235,6 @@ export type ElectronApi = {
     all: (workspaces: SettingsWorkspace[]) => Promise<CommandRow[]>
     pick: () => Promise<string[]>
     inspect: (paths: string[]) => Promise<CommandSourceInfo[]>
-    reveal: (path: string) => Promise<void>
   }
   files: {
     /** Files to mention with `@`, best match first; an empty query lists what the roots hold. */
@@ -240,6 +243,8 @@ export type ElectronApi = {
     mention: (paths: string[]) => Promise<string[]>
     /** The head of a file for the preview panel. */
     read: (path: string) => Promise<FilePreviewResult>
+    /** Opens the file's folder with the file selected. */
+    reveal: (path: string) => Promise<void>
     pick: () => Promise<string>
     pickMany: () => Promise<string[]>
   }
@@ -274,12 +279,18 @@ export type ElectronApi = {
     addContainer: (kind: 'folder' | 'workspace') => Promise<ChatContainer | null>
     /** Null when the path names neither a folder nor a `.code-workspace` file. */
     addContainerPath: (path: string) => Promise<ChatContainer | null>
+    /** Opens the native folder picker and appends the folder to the container's roots. */
+    addContainerRoot: (id: string) => Promise<ChatContainer | null>
+    /** Drops one root by its position; the folder on disk stays. */
+    removeContainerRoot: (id: string, index: number) => Promise<ChatContainer>
     /** Removes the container only: its conversations move to the built-in one. */
     removeContainer: (id: string) => Promise<void>
     /** Renames the container in place. The built-in default one keeps its localized name. */
     renameContainer: (id: string, name: string) => Promise<ChatContainer>
     catalog: () => Promise<ChatModelCatalog>
     get: (id: string) => Promise<ChatSessionState | null>
+    /** The frozen prompt prefix; null for an unknown conversation. */
+    prompt: (id: string) => Promise<ChatPromptInfo | null>
     /** The state carries an image part without its bytes; this fills a bubble on first draw. */
     image: (messageId: string, partId: string) => Promise<ChatImage | null>
     /** The small copy a media strip draws; null when the row is gone or the format cannot be decoded. */
@@ -332,6 +343,26 @@ export type ElectronApi = {
       images: readonly ChatImage[],
       display?: string,
     ) => Promise<ChatSessionState>
+    /** Queues a prompt for the run in flight to end; starts it at once when the conversation is idle. */
+    enqueue: (
+      id: string,
+      text: string,
+      images: readonly ChatImage[],
+      display?: string,
+    ) => Promise<void>
+    /** Stops the run and puts the prompt before anything already queued, then sends it. Answers whether a
+     * run took the stop, so the page can show it waiting for its thought. */
+    interject: (
+      id: string,
+      text: string,
+      images: readonly ChatImage[],
+      display?: string,
+    ) => Promise<boolean>
+    removeQueued: (id: string, promptId: string) => Promise<void>
+    /** Removes a queued prompt and hands it back with its pictures, for the box to edit. */
+    takeQueued: (id: string, promptId: string) => Promise<ChatQueuedPromptContent | null>
+    /** Sends one queued prompt next; answers whether a run took the stop. */
+    sendQueuedNow: (id: string, promptId: string) => Promise<boolean>
     regenerate: (id: string) => Promise<ChatSessionState>
     continueReply: (id: string) => Promise<ChatSessionState>
     /** Moves a reply to the archived answer before (-1) or after (1) it. */
@@ -357,14 +388,9 @@ export type ElectronApi = {
     rollbackPreview: (id: string, messageId: string) => Promise<ChatRollbackPreview | null>
     /**
      * `before` is null for a created file, the result null when retention dropped the snapshot, and
-     * `changedLater` when the file moved on. `base: 'head'` asks for HEAD instead.
+     * `changedLater` when the file moved on.
      */
-    turnBefore: (
-      id: string,
-      seq: number,
-      path: string,
-      base?: 'head',
-    ) => Promise<TurnFileBefore | null>
+    turnBefore: (id: string, seq: number, path: string) => Promise<TurnFileBefore | null>
     /**
      * Stops the run in flight; `false` when no run took it. `afterThinking` lets the thought being
      * written finish, keeping a replayable thinking block.
@@ -391,6 +417,8 @@ export type ElectronApi = {
     /** Drops the frozen prompt and tool list; the next run rebuilds both from current settings. */
     refreshContext: (id: string) => Promise<void>
     renameSession: (id: string, title: string) => Promise<void>
+    /** Drops the plan a finished conversation kept; the next run's own list replaces it. */
+    clearTodos: (id: string) => Promise<void>
     /** Asks the model for a new short title, even when automatic titles are off. */
     regenerateTitle: (id: string) => Promise<void>
     /** Hides a conversation without deleting it; its messages stay stored. */
@@ -398,7 +426,6 @@ export type ElectronApi = {
     unarchive: (id: string) => Promise<void>
     /** Copies a conversation — whole, or up to a message when `untilSeq` is given (a fork). */
     duplicate: (id: string, untilSeq?: number) => Promise<{ id: string }>
-    /** Deletes a conversation and its messages for good. The renderer only offers this once archived. */
     deleteChat: (id: string) => Promise<void>
     onEvent: (callback: (event: ChatEvent) => void) => () => void
   }

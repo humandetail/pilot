@@ -8,16 +8,7 @@ import { onMounted, reactive, ref } from 'vue'
 import ITablerLoader from '~icons/tabler/loader'
 import ITablerPlugConnected from '~icons/tabler/plug-connected'
 import ITablerPlugConnectedX from '~icons/tabler/plug-connected-x'
-import {
-  credentialOf,
-  deleteModelProvider,
-  modelProviders,
-  modelProvidersError,
-  modelProvidersLoading,
-  refreshModelProviders,
-  setProviderDisabled,
-  useKeyringMessage,
-} from '../../composables/use-model-providers.js'
+import { useModelProviders } from '../../composables/use-model-providers.js'
 import { errorText } from '../../i18n/errors.js'
 import { electronApi as api } from '../../ipc/electron-api.js'
 import ProviderEditorModal from './ProviderEditorModal.vue'
@@ -28,10 +19,21 @@ type ProviderView = DeepReadonly<ModelProvider>
 
 const { t } = useI18n()
 
+const {
+  credentialAvailability,
+  credentialOf,
+  deleteModelProvider,
+  keyringMessage,
+  modelProviders,
+  modelProvidersError,
+  modelProvidersLoading,
+  refreshModelProviders,
+  saveModelProvider,
+  setProviderDisabled,
+} = useModelProviders()
+
 const editorOpen = ref(false)
 const editing = ref<ProviderView | null>(null)
-
-const keyringMessage = useKeyringMessage()
 
 const keyLost = (provider: ProviderView) =>
   provider.auth === 'api-key' && Boolean(provider.credentialId) && !credentialOf(provider)
@@ -107,16 +109,11 @@ const testResults = reactive(new Map<string, ModelProviderTestResult>())
 type TestFailure = Extract<ModelProviderTestResult, { ok: false }>
 
 const failureText = (result: TestFailure) =>
-  t(
-    result.reason
-      ? `settings.providers.test.failedBecause.${result.reason}`
-      : 'settings.providers.test.failed',
-    { message: result.message },
-  )
+  t('settings.providers.test.failed', { message: errorText(result.message) })
 
 const testOutcome = (provider: ProviderView) => testResults.get(provider.id)
 
-// A region block is not a configuration mistake: failure icon, but not the red
+// A failed probe is a failure; the raw status and sentence say which one
 const testClass = (provider: ProviderView) => {
   if (testing.has(provider.id)) {
     return 'bg-blue-100 text-blue-900'
@@ -128,12 +125,8 @@ const testClass = (provider: ProviderView) => {
     return ''
   }
 
-  if (result.ok) {
-    return 'bg-green-200 text-green-900 hover:bg-green-100 active:bg-green-200'
-  }
-
-  return result.reason === 'region'
-    ? 'bg-amber-200 text-amber-900 hover:bg-amber-100 active:bg-amber-200'
+  return result.ok
+    ? 'bg-green-200 text-green-900 hover:bg-green-100 active:bg-green-200'
     : 'bg-red-200 text-red-900 hover:bg-red-100 active:bg-red-200'
 }
 
@@ -188,11 +181,11 @@ onMounted(() => {
     </template>
 
     <div class="space-y-3">
-      <PNote v-if="modelProvidersError" variant="error">{{ modelProvidersError }}</PNote>
+      <PAlert v-if="modelProvidersError" variant="error">{{ modelProvidersError }}</PAlert>
 
-      <PNote v-if="actionError" variant="error">{{ actionError }}</PNote>
+      <PAlert v-if="actionError" variant="error">{{ actionError }}</PAlert>
 
-      <PNote v-if="keyringMessage" variant="warning">{{ keyringMessage }}</PNote>
+      <PAlert v-if="keyringMessage" variant="warning">{{ keyringMessage }}</PAlert>
 
       <p
         v-if="modelProvidersLoading && !modelProviders.length"
@@ -201,7 +194,7 @@ onMounted(() => {
         {{ t('settings.providers.loading') }}
       </p>
 
-      <PConfirmPopover
+      <PPopconfirm
         v-if="modelProviders.length"
         trigger-selector="[data-remove-provider]"
         class="w-full"
@@ -222,13 +215,13 @@ onMounted(() => {
             :description="provider.baseUrl"
           >
             <template #badge>
-              <PBadge v-if="isDisabled(provider)" variant="gray-subtle">
+              <PTag v-if="isDisabled(provider)" variant="gray-subtle">
                 {{ t('settings.providers.disabled') }}
-              </PBadge>
+              </PTag>
             </template>
 
             <template #default>
-              <PToggle
+              <PSwitch
                 class="me-1"
                 :model-value="!isDisabled(provider)"
                 :aria-label="t('settings.providers.enable')"
@@ -295,9 +288,9 @@ onMounted(() => {
               </p>
 
               <div v-if="provider.models.length" class="flex flex-wrap gap-1.5">
-                <PBadge v-for="model in provider.models" :key="model.id" variant="secondary">
+                <PTag v-for="model in provider.models" :key="model.id" variant="secondary">
                   {{ model.name || model.id }}
-                </PBadge>
+                </PTag>
               </div>
 
               <p v-else class="text-xs text-foreground-secondary">
@@ -306,9 +299,9 @@ onMounted(() => {
             </template>
           </SettingRow>
         </div>
-      </PConfirmPopover>
+      </PPopconfirm>
 
-      <PEmptyState
+      <PEmpty
         v-else-if="!modelProvidersError && !modelProvidersLoading"
         :heading="t('settings.providers.emptyTitle')"
       >
@@ -317,9 +310,16 @@ onMounted(() => {
         </template>
 
         <PButton @click="openCreate">{{ t('settings.providers.add') }}</PButton>
-      </PEmptyState>
+      </PEmpty>
     </div>
 
-    <ProviderEditorModal v-model="editorOpen" :provider="editing" />
+    <ProviderEditorModal
+      v-model="editorOpen"
+      :provider="editing"
+      :credential="editing ? credentialOf(editing) : undefined"
+      :keyring-available="credentialAvailability.available"
+      :keyring-message="keyringMessage"
+      :save="saveModelProvider"
+    />
   </SettingsSection>
 </template>

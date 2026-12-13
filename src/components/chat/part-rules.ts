@@ -5,20 +5,25 @@ import type {
   ChatSource,
   ChatToolPart,
 } from '../../../shared/chat/chat.js'
+import { isNil } from 'pxd/utils/is'
 import { sourcesOf } from '../../../shared/chat/tool-sources.js'
-import { webBrowserName } from '../../../shared/tools/browser.js'
 import { pictureToolOf } from '../../../shared/tools/generate-image.js'
 
 /** Read alike by a call's own row and by the batch that folds it. */
-export type ToolStatus = 'running' | 'error' | 'completed'
+type ToolStatus = 'running' | 'error' | 'completed'
 
 export const toolStatus = (part: ChatToolPart, streaming?: boolean): ToolStatus => {
-  if (part.output === undefined) {
+  if (isNil(part.output)) {
     return streaming === true ? 'running' : 'error'
   }
 
   return part.isError === true ? 'error' : 'completed'
 }
+
+/** The skill a call loaded, empty for any other call; the main process read it off the file, so a
+ * plain file that happens to be called `SKILL.md` is not announced as one. */
+export const skillNameOf = (part: ChatPart): string =>
+  part.type === 'tool' ? (part.skill ?? '') : ''
 
 /** An approval card takes the row's place, so its call must not be folded into a batch. */
 export const heldForApproval = (
@@ -26,21 +31,14 @@ export const heldForApproval = (
   approval: ChatApprovalPause | undefined,
   streaming?: boolean,
 ) =>
-  streaming === true &&
-  part.type === 'tool' &&
-  part.output === undefined &&
-  approval?.partId === part.id
+  streaming === true && part.type === 'tool' && isNil(part.output) && approval?.partId === part.id
 
 /** `ordinal` numbers the reply's pictures from 1, and only for an output image. */
 export type PartEntry = { part: ChatPart; ordinal?: number }
 
 export const shownParts = (parts: readonly ChatPart[]) =>
   parts.filter(
-    (part) =>
-      part.type !== 'context' &&
-      part.type !== 'tools' &&
-      part.type !== 'suggestions' &&
-      part.type !== 'changes',
+    (part) => part.type !== 'tools' && part.type !== 'suggestions' && part.type !== 'changes',
   )
 
 /** Hash and a trailing slash do not make a page a second source. */
@@ -80,11 +78,13 @@ export const sourcesOfParts = (parts: readonly ChatPart[]): ChatSource[] => {
 }
 
 /** A reply reads as blocks: prose stands alone, consecutive steps fold into one batch wherever the run
- * speaks to the reader again. A block's key is its first part, which stays put while a batch grows at
- * its tail — that is what keeps a fold open as parts are appended. */
-export type PartBlock =
+ * speaks to the reader again, and consecutive pictures read as one set. A block's key is its first
+ * part, which stays put while a batch grows at its tail — that is what keeps a fold open as parts are
+ * appended. */
+type PartBlock =
   | { kind: 'part'; key: string; entry: PartEntry }
   | { kind: 'steps'; key: string; entries: PartEntry[]; live: boolean }
+  | { kind: 'gallery'; key: string; entries: PartEntry[] }
 
 type GroupOptions = {
   /** A batch that ends on this part is still in flight. */
@@ -100,9 +100,10 @@ const isStep = (part: ChatPart) =>
 export const groupParts = (parts: readonly ChatPart[], options: GroupOptions): PartBlock[] => {
   const blocks: PartBlock[] = []
   let run: PartEntry[] = []
+  let gallery: PartEntry[] = []
   let images = 0
 
-  const flush = () => {
+  const flushRun = () => {
     const first = run[0]
 
     if (!first) {
@@ -123,6 +124,22 @@ export const groupParts = (parts: readonly ChatPart[], options: GroupOptions): P
     run = []
   }
 
+  const flushGallery = () => {
+    const first = gallery[0]
+
+    if (!first) {
+      return
+    }
+
+    blocks.push({ kind: 'gallery', key: `gallery:${first.part.id}`, entries: gallery })
+    gallery = []
+  }
+
+  const flush = () => {
+    flushRun()
+    flushGallery()
+  }
+
   for (const part of parts) {
     const entry: PartEntry = {
       part,
@@ -130,7 +147,14 @@ export const groupParts = (parts: readonly ChatPart[], options: GroupOptions): P
     }
 
     if (isStep(part) && !heldForApproval(part, options.approval, options.streaming)) {
+      flushGallery()
       run.push(entry)
+      continue
+    }
+
+    if (part.type === 'output-image') {
+      flushRun()
+      gallery.push(entry)
       continue
     }
 
@@ -147,46 +171,20 @@ export const partsOf = (entries: readonly PartEntry[]) => entries.map((entry) =>
 
 /** The pictures one call returned, drawn outside every fold; the call keeps its arguments and text. */
 export type ToolMedia = {
-  /** What a group is keyed by and labelled with. */
   partId: string
   name: string
-  /** Every picture of the call, in the order it returned them; the viewer walks this list. */
+  /** Every picture of the call, in the order it returned them. */
   images: readonly ChatPicture[]
-  /** The ones the strip draws; a superseded picture draws nothing. */
-  shown: readonly ChatPicture[]
 }
 
-/** A tool whose picture is the current state of a thing, so a newer one replaces it rather than
- * joining a set; anything not listed is read as a set. */
-const liveMediaTools: ReadonlySet<string> = new Set([webBrowserName])
-
-/** A strip stays a strip: past this many, a set puts the rest behind a count that opens the viewer. */
-const maxShownMedia = 4
-
-export const mediaOf = (parts: readonly ChatPart[]): ToolMedia[] => {
-  const groups = parts.flatMap<ToolMedia>((part) =>
-    // A picture that is the answer draws in its own card, at the size it was made for
+/** A picture that is the answer draws in its own card, at the size it was made for; the rest join the
+ * reply's gallery, every frame of a live view included. */
+export const mediaOf = (parts: readonly ChatPart[]): ToolMedia[] =>
+  parts.flatMap((part) =>
     part.type === 'tool' && part.images?.length && !pictureToolOf(part.name)?.answer
-      ? [{ partId: part.id, name: part.name, images: part.images, shown: part.images }]
+      ? [{ partId: part.id, name: part.name, images: part.images }]
       : [],
   )
 
-  let newestLive = -1
-
-  groups.forEach((group, at) => {
-    if (liveMediaTools.has(group.name)) {
-      newestLive = at
-    }
-  })
-
-  return groups.map((group, at) => {
-    if (!liveMediaTools.has(group.name)) {
-      return { ...group, shown: group.images.slice(0, maxShownMedia) }
-    }
-
-    return { ...group, shown: at === newestLive ? group.images.slice(-1) : [] }
-  })
-}
-
-/** Every picture a strip holds, superseded ones included: what a count in a folded header opens. */
+/** Every picture the reply's steps returned, in the order the calls made them. */
 export const mediaImagesOf = (media: readonly ToolMedia[]) => media.flatMap((group) => group.images)

@@ -17,7 +17,6 @@ const { panel } = usePanesContext()
 const path = computed(() => (props.target.kind === 'turn-diff' ? props.target.path : ''))
 const seq = computed(() => (props.target.kind === 'turn-diff' ? props.target.seq : 0))
 const sessionId = computed(() => (props.target.kind === 'turn-diff' ? props.target.sessionId : ''))
-const base = computed(() => (props.target.kind === 'turn-diff' ? props.target.base : undefined))
 
 const before = ref('')
 const current = ref('')
@@ -37,7 +36,7 @@ const load = async () => {
 
   try {
     const [checkpoint, file] = await Promise.all([
-      electronApi?.chat.turnBefore(sessionId.value, seq.value, path.value, base.value),
+      electronApi?.chat.turnBefore(sessionId.value, seq.value, path.value),
       electronApi?.files.read(path.value),
     ])
 
@@ -74,7 +73,7 @@ const load = async () => {
   }
 }
 
-watch([path, seq, sessionId, base], () => void load(), { immediate: true })
+watch([path, seq, sessionId], () => void load(), { immediate: true })
 
 const openFile = () => {
   panel.open({ kind: 'file', path: path.value })
@@ -85,6 +84,7 @@ const openFile = () => {
   <div class="size-full flex flex-col">
     <PanelToolbar
       :title="path"
+      :reveal-path="path"
       :openable="exists"
       :busy="loading"
       @open="openFile"
@@ -96,24 +96,24 @@ const openFile = () => {
         <PSpinner />
       </div>
 
-      <PNote v-else-if="failure" variant="error" class="mx-2 mbs-2" :text="failure" />
+      <PAlert v-else-if="failure" variant="error" class="mx-2 mbs-2" :text="failure" />
 
       <template v-else>
-        <PNote
+        <PAlert
           v-if="changedLater"
           variant="warning"
           class="mx-2 mbs-2"
           :text="t('rightPanel.turnDiff.changedLater')"
         />
 
-        <PNote
+        <PAlert
           v-if="truncated"
           variant="warning"
           class="mx-2 mbs-2"
           :text="t('rightPanel.turnDiff.truncated')"
         />
 
-        <PNote
+        <PAlert
           v-else-if="binary"
           variant="warning"
           class="mx-2 mbs-2"

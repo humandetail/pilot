@@ -1,9 +1,11 @@
 import { ref } from 'vue'
+import { fileNameOf } from '../../../shared/core/file-name.js'
 import { electronApi } from '../../ipc/electron-api.js'
 
 /** What the panel shows. A new view adds a kind here and one entry to the registry. */
 export type PanelTarget =
-  | { kind: 'file'; path: string }
+  /** `internal` marks a file inside the app bundle: no path to show, copy or open. */
+  | { kind: 'file'; path: string; internal?: boolean }
   | { kind: 'changes'; containerId: string }
   | { kind: 'browser'; tab: string }
   /** One file's change in one turn: the checkpoint's "before" against the file as it is. */
@@ -12,8 +14,6 @@ export type PanelTarget =
       sessionId: string
       seq: number
       path: string
-      /** The turn started with the file clean, so its "before" is HEAD rather than a snapshot. */
-      base?: 'head'
     }
   /** One conversation's context usage; `title` is what its tab shows. */
   | { kind: 'context'; sessionId: string; title: string }
@@ -28,8 +28,6 @@ export interface PanelTab {
   title: string
   target: PanelTarget
 }
-
-const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path
 
 const keyOf = (target: PanelTarget) => {
   if (target.kind === 'changes') {
@@ -54,7 +52,7 @@ const titleOf = (target: PanelTarget) => {
   }
 
   if (target.kind === 'file' || target.kind === 'turn-diff') {
-    return baseName(target.path)
+    return fileNameOf(target.path)
   }
 
   return ''

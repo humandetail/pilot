@@ -1,29 +1,42 @@
 <script lang="ts" setup>
-import type { ChatContainer, ChatRunStatus } from '../../../shared/chat/chat.js'
-import type { Component } from 'vue'
-import { computed, ref, watch } from 'vue'
-import ITablerAlertTriangleFilled from '~icons/tabler/alert-triangle-filled'
-import ITablerBellRingingFilled from '~icons/tabler/bell-ringing-filled'
-import ITablerCircleCheckFilled from '~icons/tabler/circle-check-filled'
-import ITablerLoader from '~icons/tabler/loader'
-import ITablerPlugConnectedX from '~icons/tabler/plug-connected-x'
+import type { ChatContainer } from '../../../shared/chat/chat.js'
+import type { ListOptionEntry } from 'pxd'
+import PPopover from 'pxd/components/popover'
+import { computed, markRaw, ref, shallowRef, watch } from 'vue'
+import ITablerArchive from '~icons/tabler/archive'
+import ITablerArchiveOff from '~icons/tabler/archive-off'
+import ITablerFolder from '~icons/tabler/folder'
+import ITablerFolderPlus from '~icons/tabler/folder-plus'
+import ITablerPencil from '~icons/tabler/pencil'
+import ITablerPin from '~icons/tabler/pin'
+import ITablerPinnedOff from '~icons/tabler/pinned-off'
+import ITablerPlusFilled from '~icons/tabler/plus-filled'
+import ITablerTrash from '~icons/tabler/trash'
 import ITablerUsersGroup from '~icons/tabler/users-group'
 import { isWorkspaceFile } from '../../../shared/chat/chat.js'
+import { workspaceRootLabel } from '../../../shared/chat/workspace-labels.js'
 import {
+  addChatContainerRoot,
   deleteChat,
   openChatContainer,
   openChatContainerAt,
   removeChatContainer,
+  removeChatContainerRoot,
   renameChatContainer,
   renameChatSession,
+  setChatArchived,
 } from '../../composables/chat/conversations.js'
 import { chatSessions } from '../../composables/chat/state.js'
+import { useNewChatPath } from '../../composables/chat/use-new-chat.js'
 import { useInlineRename } from '../../composables/layout/use-inline-rename.js'
+import { useSessionStatus } from '../../composables/layout/use-session-status.js'
 import {
   containerOf,
   containerValue,
+  isPinned,
   sessionOf,
   sessionValue,
+  togglePinned,
   useSidebarTree,
 } from '../../composables/layout/use-sidebar-tree.js'
 import { electronApi } from '../../ipc/electron-api.js'
@@ -32,59 +45,14 @@ import SidebarNodeSuffix from './SidebarNodeSuffix.vue'
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
+const newChatPath = useNewChatPath()
 
-const { showArchived, tree } = useSidebarTree()
+const { showArchived, tree, expandedKeys, expandContainers } = useSidebarTree()
 
-type SessionStatus = ChatRunStatus | 'running' | 'waiting'
+const { markOf, labelOf } = useSessionStatus()
 
-const statusMark: Record<SessionStatus, { icon: Component; class: string }> = {
-  waiting: { icon: ITablerBellRingingFilled, class: 'text-amber-700' },
-  running: { icon: ITablerLoader, class: 'text-blue-600 motion-safe:animate-spin' },
-  done: { icon: ITablerCircleCheckFilled, class: 'text-green-700' },
-  error: { icon: ITablerAlertTriangleFilled, class: 'text-red-700' },
-  interrupted: { icon: ITablerPlugConnectedX, class: 'text-purple-700' },
-}
-
-const sessionStatus = (value: unknown): SessionStatus | null => {
-  const session = sessionOf(value)
-
-  if (!session) {
-    return null
-  }
-
-  if (session.waiting) {
-    return 'waiting'
-  }
-
-  if (session.running) {
-    return 'running'
-  }
-
-  return session.unread ? session.runStatus : null
-}
-
-const statusMarkOf = (value: unknown) => {
-  const status = sessionStatus(value)
-
-  return status ? statusMark[status] : null
-}
-
-const statusTitleOf = (value: unknown) => {
-  const session = sessionOf(value)
-
-  if (!session) {
-    return ''
-  }
-
-  // The pause names itself: "waiting for you" alone does not say what for
-  if (session.waiting) {
-    return t(`chat.status.waiting.${session.waiting}`)
-  }
-
-  const status = sessionStatus(value)
-
-  return status ? t(`chat.status.${status}`) : ''
-}
+const statusMarkOf = (value: unknown) => markOf(sessionOf(value))
+const statusTitleOf = (value: unknown) => labelOf(sessionOf(value))
 
 const activeId = computed(() => {
   const id = (route.params as Record<string, unknown>).id
@@ -92,14 +60,7 @@ const activeId = computed(() => {
   return typeof id === 'string' ? id : ''
 })
 
-const expandedKeys = ref<string[]>([])
 const seenRoots = new Set<string>()
-
-const expand = (keys: readonly string[]) => {
-  if (keys.length) {
-    expandedKeys.value = [...new Set([...expandedKeys.value, ...keys])]
-  }
-}
 
 // A conversation that changes title or starts running must not undo a branch the user collapsed.
 watch(
@@ -108,7 +69,7 @@ watch(
     const fresh = values.filter((value) => !seenRoots.has(value))
 
     values.forEach((value) => seenRoots.add(value))
-    expand(fresh)
+    expandContainers(fresh)
   },
   { immediate: true },
 )
@@ -120,9 +81,10 @@ watch(
       return
     }
 
-    const fresh = new Set(ids.filter((id) => !previous.includes(id)))
+    const seen = new Set(previous)
+    const fresh = new Set(ids.filter((id) => !seen.has(id)))
 
-    expand(
+    expandContainers(
       chatSessions.value
         .filter((session) => fresh.has(session.id))
         .map((session) => containerValue(session.containerId)),
@@ -141,7 +103,7 @@ const onSelect = (value: unknown) => {
 }
 
 const revealContainer = (container: ChatContainer) => {
-  expandedKeys.value = [...new Set([...expandedKeys.value, containerValue(container.id)])]
+  expandContainers([containerValue(container.id)])
   void router.push({ path: '/', query: { container: container.id } })
 }
 
@@ -224,32 +186,9 @@ const onDrop = async (event: DragEvent) => {
   }
 }
 
-// The one popover covers every row, so the row under it is tracked here: `confirm` carries no target.
 type RemovingTarget = { kind: 'workspace' | 'session'; id: string }
 
-// Kept past close: the popover still renders this copy through its leave transition, where a null
-// target would fall back to the workspace wording mid-animation.
-const removing = ref<RemovingTarget | null>(null)
-
-const confirmOpen = ref(false)
-
-const confirmingValue = computed(() => {
-  if (!confirmOpen.value || !removing.value) {
-    return ''
-  }
-
-  return removing.value.kind === 'session'
-    ? sessionValue(removing.value.id)
-    : containerValue(removing.value.id)
-})
-
-const confirmRemove = async () => {
-  const target = removing.value
-
-  if (!target) {
-    return
-  }
-
+const removeTarget = async (target: RemovingTarget) => {
   if (target.kind === 'workspace') {
     void removeChatContainer(target.id)
     return
@@ -259,7 +198,7 @@ const confirmRemove = async () => {
 
   // The window may still be showing the conversation that just went away
   if (activeId.value === target.id) {
-    void router.push('/')
+    void router.push(newChatPath.value)
   }
 }
 
@@ -276,18 +215,232 @@ const { renaming, renameText, renameInput, beginRename, commitRename } = useInli
     }
   },
 })
+
+// A row menu opens at the pointer, so it is a manual popover rather than one trigger per row.
+const menu = shallowRef<InstanceType<typeof PPopover>>()
+const menuTarget = ref('')
+const menuStep = ref<'actions' | 'confirm'>('actions')
+const menuRemoval = ref<RemovingTarget | null>(null)
+const menuRoot = ref<{ containerId: string; index: number; name: string } | null>(null)
+
+const menuSession = computed(() => sessionOf(menuTarget.value))
+const menuContainer = computed(() => containerOf(menuTarget.value))
+
+const rootLabel = workspaceRootLabel
+
+const menuOptions = computed<ListOptionEntry[]>(() => {
+  const session = menuSession.value
+  const container = menuContainer.value
+
+  if (session) {
+    return [
+      { label: t('chat.renameChat'), value: 'rename', icon: markRaw(ITablerPencil) },
+      {
+        label: session.archived ? t('chat.unarchive') : t('chat.archive'),
+        value: 'archive',
+        icon: markRaw(session.archived ? ITablerArchiveOff : ITablerArchive),
+      },
+      {
+        label: t('chat.deleteChat'),
+        value: 'delete',
+        icon: markRaw(ITablerTrash),
+        variant: 'error',
+      },
+    ]
+  }
+
+  if (!container || showArchived.value) {
+    return []
+  }
+
+  const entries: ListOptionEntry[] = [
+    { label: t('chat.newSession'), value: 'new-session', icon: markRaw(ITablerPlusFilled) },
+  ]
+
+  if (container.kind !== 'default') {
+    const pinned = isPinned(container.id)
+
+    entries.push(
+      {
+        label: pinned ? t('chat.unpinWorkspace') : t('chat.pinWorkspace'),
+        value: 'pin',
+        icon: markRaw(pinned ? ITablerPinnedOff : ITablerPin),
+      },
+      {
+        label: t('chat.addWorkspaceRoot'),
+        value: 'add-root',
+        icon: markRaw(ITablerFolderPlus),
+      },
+    )
+
+    if (container.roots.length > 1) {
+      entries.push(
+        ...container.roots.map((root, index) => ({
+          label: t('chat.removeWorkspaceRoot', { name: rootLabel(root) }),
+          value: `root:${index}`,
+          icon: markRaw(ITablerFolder),
+        })),
+      )
+    }
+
+    entries.push(
+      { label: t('chat.renameWorkspace'), value: 'rename', icon: markRaw(ITablerPencil) },
+      {
+        label: t('chat.removeWorkspace'),
+        value: 'remove',
+        icon: markRaw(ITablerTrash),
+        variant: 'error',
+      },
+    )
+  }
+
+  return entries
+})
+
+const menuConfirmText = computed(() => {
+  const root = menuRoot.value
+
+  if (root) {
+    return {
+      heading: t('chat.removeWorkspaceRootTitle', { name: root.name }),
+      description: t('chat.removeWorkspaceRootHint'),
+      confirm: t('chat.removeWorkspaceRootConfirm'),
+    }
+  }
+
+  if (menuRemoval.value?.kind === 'session') {
+    return {
+      heading: t('chat.deleteChat'),
+      description: t('chat.deleteChatDescription'),
+      confirm: t('chat.deleteChat'),
+    }
+  }
+
+  return {
+    heading: t('chat.removeWorkspace'),
+    description: t('chat.removeWorkspaceHint'),
+    confirm: t('chat.removeWorkspace'),
+  }
+})
+
+const openMenu = (detail: { value: string | number }, event: MouseEvent) => {
+  menuTarget.value = typeof detail.value === 'string' ? detail.value : ''
+  menuStep.value = 'actions'
+  menuRemoval.value = null
+  menuRoot.value = null
+
+  if (!menuSession.value && !menuContainer.value) {
+    return
+  }
+
+  event.preventDefault()
+
+  if (!menuOptions.value.length) {
+    return
+  }
+
+  void menu.value?.show({ x: event.clientX, y: event.clientY })
+}
+
+const rootOfAction = (value: unknown) =>
+  typeof value === 'string' && value.startsWith('root:')
+    ? Number(value.slice('root:'.length))
+    : null
+
+const runMenuAction = (value: unknown) => {
+  const target = menuTarget.value
+  const session = sessionOf(target)
+  const container = containerOf(target)
+
+  if (value === 'add-root' && container) {
+    void menu.value?.hide()
+    void addChatContainerRoot(container.id)
+    return
+  }
+
+  const rootIndex = rootOfAction(value)
+
+  if (rootIndex !== null && container) {
+    const root = container.roots[rootIndex]
+
+    if (root) {
+      menuRoot.value = { containerId: container.id, index: rootIndex, name: rootLabel(root) }
+      menuStep.value = 'confirm'
+    }
+
+    return
+  }
+
+  if (value === 'delete' && session) {
+    menuRemoval.value = { kind: 'session', id: session.id }
+    menuStep.value = 'confirm'
+    return
+  }
+
+  if (value === 'remove' && container) {
+    menuRemoval.value = { kind: 'workspace', id: container.id }
+    menuStep.value = 'confirm'
+    return
+  }
+
+  void menu.value?.hide()
+
+  if (value === 'rename') {
+    beginRename(target)
+    return
+  }
+
+  if (value === 'archive' && session) {
+    void setChatArchived(session.id, !session.archived)
+    return
+  }
+
+  if (value === 'new-session' && container) {
+    void router.push({ path: '/', query: { container: container.id } })
+    return
+  }
+
+  if (value === 'pin' && container) {
+    togglePinned(container.id)
+  }
+}
+
+const confirmMenu = () => {
+  const root = menuRoot.value
+
+  if (root) {
+    void menu.value?.hide()
+    void removeChatContainerRoot(root.containerId, root.index)
+    return
+  }
+
+  const target = menuRemoval.value
+
+  if (!target) {
+    return
+  }
+
+  void menu.value?.hide()
+  void removeTarget(target)
+}
 </script>
 
 <template>
   <div
-    class="relative size-full flex flex-col bg-background-200"
+    class="relative size-full flex flex-col"
     @dragenter="onDragEnter"
     @dragover="onDragOver"
     @dragleave="onDragLeave"
     @drop="onDrop"
   >
     <div class="border-b p-2">
-      <PLinkButton full-width variant="ghost" :text="t('chat.newChat')" href="/">
+      <PLinkButton
+        full-width
+        variant="ghost"
+        data-press-ok
+        :text="t('chat.newChat')"
+        :href="newChatPath"
+      >
         <template #prefix>
           <ITablerPlusFilled />
         </template>
@@ -336,92 +489,111 @@ const { renaming, renameText, renameInput, beginRename, commitRename } = useInli
       </PToggleButton>
     </div>
 
-    <PScrollable class="flex-1 min-h-0" content-class="p-2" fader-direction="vertical">
-      <PConfirmPopover
-        trigger-selector="[data-remove-workspace], [data-remove-session]"
-        class="w-full"
-        :heading="removing?.kind === 'session' ? t('chat.deleteChat') : t('chat.removeWorkspace')"
-        :description="
-          removing?.kind === 'session'
-            ? t('chat.deleteChatDescription')
-            : t('chat.removeWorkspaceHint')
-        "
-        :confirm-text="
-          removing?.kind === 'session' ? t('chat.deleteChat') : t('chat.removeWorkspace')
-        "
-        :cancel-text="t('chat.cancel')"
-        confirm-variant="error"
-        position="bottom"
-        @confirm="confirmRemove"
-        @update:model-value="confirmOpen = $event"
+    <PScrollArea
+      class="flex-1 min-h-0"
+      content-class="p-2"
+      fader-direction="vertical"
+      @scroll="menu?.hide()"
+    >
+      <PTree
+        v-model:expanded-keys="expandedKeys"
+        :data="tree"
+        :model-value="activeId ? sessionValue(activeId) : null"
+        :indent="0"
+        expand-only
+        item-class="group"
+        :show-switcher="false"
+        :show-checkbox="false"
+        @update:model-value="onSelect"
+        @node-contextmenu="openMenu"
       >
-        <PTree
-          v-model:expanded-keys="expandedKeys"
-          :data="tree"
-          :model-value="activeId ? sessionValue(activeId) : null"
-          :indent="0"
-          expand-only
-          item-class="group"
-          :show-switcher="false"
-          :show-checkbox="false"
-          @update:model-value="onSelect"
-        >
-          <template #node-icon="{ node, depth, expanded }">
-            <template v-if="!depth">
-              <ITablerUsersGroup class="mbs-0.5" v-if="containerKindOf(node.value) === 'group'" />
-              <template v-else-if="containerKindOf(node.value) === 'workspace'">
-                <ITablerStackPlus v-if="expanded" class="mbs-0.5" />
-                <ITablerStackMinus v-else class="mbs-0.5" />
-              </template>
-              <template v-else>
-                <ITablerFolderOpen class="mbs-0.5" v-if="expanded" />
-                <ITablerFolder class="mbs-0.5" v-else />
-              </template>
+        <template #node-icon="{ node, depth, expanded }">
+          <template v-if="!depth">
+            <ITablerUsersGroup class="mbs-0.5" v-if="containerKindOf(node.value) === 'group'" />
+            <template v-else-if="containerKindOf(node.value) === 'workspace'">
+              <ITablerStackPlus v-if="expanded" class="mbs-0.5" />
+              <ITablerStackMinus v-else class="mbs-0.5" />
             </template>
-
-            <component
-              v-else-if="statusMarkOf(node.value)"
-              :is="statusMarkOf(node.value)?.icon"
-              :class="statusMarkOf(node.value)?.class"
-              :title="statusTitleOf(node.value)"
-            />
+            <template v-else>
+              <ITablerFolderOpen class="mbs-0.5" v-if="expanded" />
+              <ITablerFolder class="mbs-0.5" v-else />
+            </template>
           </template>
 
-          <template #node-content="{ node }">
-            <input
-              v-if="renaming && node.value === renaming"
-              ref="renameInput"
-              v-model="renameText"
-              spellcheck="false"
-              class="appearance-none outline-none"
-              @click.stop
-              @keydown.stop.escape="renaming = ''"
-              @change="commitRename"
-              @blur="renaming = ''"
-            />
-            <PScrollText
-              v-else
-              :text="node.label"
-              :class="{ 'opacity-50': missingWorkspace(node.value) }"
-              :title="missingWorkspace(node.value) ? t('chat.workspaceMissing') : undefined"
-            />
-          </template>
+          <component
+            v-else-if="statusMarkOf(node.value)"
+            :is="statusMarkOf(node.value)?.icon"
+            :class="statusMarkOf(node.value)?.class"
+            :title="statusTitleOf(node.value)"
+            class="size-em"
+          />
+        </template>
 
-          <template #node-suffix="{ node }">
-            <SidebarNodeSuffix
-              :node="node"
-              :archived-view="showArchived"
-              :confirming="node.value === confirmingValue"
-              @remove-workspace="removing = { kind: 'workspace', id: $event }"
-              @remove-session="removing = { kind: 'session', id: $event }"
-              @rename="beginRename"
-            />
-          </template>
+        <template #node-content="{ node }">
+          <input
+            v-if="renaming && node.value === renaming"
+            ref="renameInput"
+            v-model="renameText"
+            spellcheck="false"
+            class="appearance-none outline-none"
+            @click.stop
+            @keydown.stop.escape="renaming = ''"
+            @change="commitRename"
+            @blur="renaming = ''"
+          />
+          <PScrollText
+            v-else
+            :text="node.label"
+            :class="{ 'opacity-50': missingWorkspace(node.value) }"
+            :title="missingWorkspace(node.value) ? t('chat.workspaceMissing') : undefined"
+          />
+        </template>
 
-          <template #empty>{{ t('chat.noSessions') }}</template>
-        </PTree>
-      </PConfirmPopover>
-    </PScrollable>
+        <template #node-suffix="{ node }">
+          <SidebarNodeSuffix :node="node" :archived-view="showArchived" @rename="beginRename" />
+        </template>
+
+        <template #empty>{{ t('chat.noSessions') }}</template>
+      </PTree>
+    </PScrollArea>
+
+    <PPopover
+      ref="menu"
+      trigger="manual"
+      position="bottom-start"
+      :return-focus-on-deactivate="false"
+      :agent="false"
+      content-class="bg-background-100 shadow-border-menu rounded-xl"
+      @outside-click="menu?.hide()"
+      @escape="menu?.hide()"
+    >
+      <template #content>
+        <div v-if="menuStep === 'confirm'" class="p-2 w-56 flex flex-col gap-2">
+          <p class="m-0 text-sm font-medium ps-1">{{ menuConfirmText.heading }}</p>
+
+          <p class="m-0 text-xs text-foreground-secondary ps-1">
+            {{ menuConfirmText.description }}
+          </p>
+
+          <div class="flex justify-end gap-2 mbs-1">
+            <PButton size="sm" variant="ghost" @click="menuStep = 'actions'">
+              {{ t('chat.cancel') }}
+            </PButton>
+
+            <PButton size="sm" :variant="menuRoot ? 'warning' : 'error'" @click="confirmMenu">
+              {{ menuConfirmText.confirm }}
+            </PButton>
+          </div>
+        </div>
+
+        <PList
+          v-else
+          class="sm:w-56 max-h-68 rounded-inherit"
+          :options="menuOptions"
+          @update:model-value="runMenuAction"
+        />
+      </template>
+    </PPopover>
 
     <div
       v-if="dragActive"

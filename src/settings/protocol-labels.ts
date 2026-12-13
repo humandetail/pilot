@@ -3,6 +3,7 @@ import type {
   ModelProviderProtocol,
 } from '../../shared/providers/model-provider-schema.js'
 import { useI18n } from 'vue-i18n'
+import { imageApiPaths } from '../../shared/providers/model-provider-schema.js'
 
 /** The label half of the protocol list; values are message keys. */
 const protocolKeys: Record<ModelProviderProtocol, string> = {
@@ -19,14 +20,14 @@ export const useProtocolLabel = () => {
   return (protocol: ModelProviderProtocol) => t(protocolKeys[protocol])
 }
 
-const imageApiKeys: Record<ModelImageApi, string> = {
-  'openai-images': 'settings.providers.imageApis.openai',
-  'openrouter-images': 'settings.providers.imageApis.chat',
+const imageApiNames: Record<ModelImageApi, string> = {
+  'openai-images': 'OpenAI Images',
+  'google-images': 'Google Gemini',
+  'openrouter-chat-images': 'OpenRouter Chat',
+  'openrouter-images': 'OpenRouter Images',
+  'pi-image': 'Pi Image',
+  'sd-webui': 'SD WebUI',
 }
 
-/** The label half of the image API list, named by wire shape rather than by the vendor that ships it. */
-export const useImageApiLabel = () => {
-  const { t } = useI18n()
-
-  return (api: ModelImageApi) => t(imageApiKeys[api])
-}
+/** Protocol name plus the endpoint it posts to, which stays unambiguous in every language. */
+export const imageApiLabel = (api: ModelImageApi) => `${imageApiNames[api]} (${imageApiPaths[api]})`

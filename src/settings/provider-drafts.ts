@@ -7,9 +7,9 @@ import type {
 } from '../../shared/providers/model-provider-schema.js'
 import type { ProviderPreset } from './provider-presets.js'
 import type { DeepReadonly } from 'vue'
-import { defaultModelThinkingLevels } from '../../shared/chat/chat.js'
 import {
   defaultImageApi,
+  defaultImageApiFor,
   defaultProviderAuth,
   defaultProviderProtocol,
   providerAuthValues,
@@ -29,6 +29,7 @@ const cloneModel = (model: DeepReadonly<ModelDefinition>): ModelDefinition => ({
       }
     : {}),
   ...(model.thinkingLevels ? { thinkingLevels: [...model.thinkingLevels] } : {}),
+  ...(model.defaultThinkingLevel ? { defaultThinkingLevel: model.defaultThinkingLevel } : {}),
   ...(model.thinkingLevelAliases
     ? {
         thinkingLevelAliases: Object.fromEntries(
@@ -38,20 +39,14 @@ const cloneModel = (model: DeepReadonly<ModelDefinition>): ModelDefinition => ({
     : {}),
 })
 
-/** Every draft the UI can show starts here, so a new field is added once rather than in three places. */
-const emptyModel = (): ModelDefinition => ({
-  id: '',
-  name: '',
-  thinkingLevels: [...defaultModelThinkingLevels],
-})
-
+// A draft may carry no model at all: the editor fetches the listing on the first added row.
 export const emptyDraft = (): ProviderDraft => ({
   name: '',
   baseUrl: '',
   protocol: defaultProviderProtocol,
   auth: defaultProviderAuth,
   imageApi: defaultImageApi,
-  models: [emptyModel()],
+  models: [],
   apiKey: '',
 })
 
@@ -62,7 +57,7 @@ export const draftFromProvider = (provider: DeepReadonly<ModelProvider>): Provid
   protocol: provider.protocol,
   auth: provider.auth,
   ...(provider.thinkingParams ? { thinkingParams: provider.thinkingParams } : {}),
-  imageApi: provider.imageApi ?? defaultImageApi,
+  imageApi: provider.imageApi ?? defaultImageApiFor(provider.protocol),
   ...(provider.headers ? { headers: { ...provider.headers } } : {}),
   ...(provider.disabled === true ? { disabled: true } : {}),
   models: provider.models.map(cloneModel),
@@ -75,8 +70,8 @@ export const draftFromPreset = (preset: ProviderPreset): ProviderDraft => ({
   protocol: preset.protocol,
   auth: preset.auth,
   ...(preset.thinkingParams ? { thinkingParams: preset.thinkingParams } : {}),
-  imageApi: preset.imageApi ?? defaultImageApi,
-  models: [emptyModel()],
+  imageApi: preset.imageApi ?? defaultImageApiFor(preset.protocol),
+  models: [],
   apiKey: '',
 })
 

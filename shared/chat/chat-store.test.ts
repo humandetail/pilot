@@ -3,23 +3,36 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, expect, it } from 'vite-plus/test'
+import { setDataDirForTest } from '../storage/json-file.js'
 
 const home = mkdtempSync(join(tmpdir(), 'pilot-chat-store-'))
-process.env.PILOT_HOME = home
+setDataDirForTest(home)
 
-const { closeChatDatabase, chatDatabase } = await import('./chat-db.js')
+const { closeChatDatabase } = await import('./chat-db.js')
 const { defaultChatContainerId } = await import('./chat.js')
 const {
+  addChatContainer,
+  clearSessionFrozenContext,
+  readSessionAgentTools,
+  readSessionSystemPrompt,
+  readSessionToolNames,
+  updateSessionAgentTools,
+  updateSessionSystemPrompt,
+  updateSessionToolNames,
+  addChatContainerRoot,
   addMessageUsage,
   autoTitleChatSession,
   finishRun,
+  readChatDraft,
   readChatSession,
   readMessageImage,
   readReplyTranscript,
   readSessionTitleAuto,
   readToolImages,
+  removeChatContainerRoot,
   renameChatSession,
   replaceToolImages,
+  saveChatDraft,
   saveReplyParts,
   saveReplyTranscript,
   startSession,
@@ -28,6 +41,7 @@ const {
 
 afterAll(() => {
   closeChatDatabase()
+  setDataDirForTest(undefined)
   rmSync(home, { recursive: true, force: true })
 })
 
@@ -216,28 +230,60 @@ it('round-trips a summary chain and refuses to move the point back', () => {
   expect(readChatSession(id)?.compaction).toEqual(chain)
 })
 
-it('reads a summary written before the chain as the one segment it was', () => {
+it('keeps workspace roots in the database and refuses to drop the last one', () => {
+  const container = addChatContainer({
+    kind: 'workspace',
+    name: 'Test workspace',
+    roots: [{ path: join(home, 'one'), name: null }],
+    file: join(home, 'test.code-workspace'),
+  })
+
+  const added = addChatContainerRoot(container.id, { path: join(home, 'two'), name: null })
+
+  expect(added.roots.map((root) => root.path)).toEqual([join(home, 'one'), join(home, 'two')])
+  // A folder already listed is not duplicated
+  expect(
+    addChatContainerRoot(container.id, { path: join(home, 'two'), name: null }).roots,
+  ).toHaveLength(2)
+
+  const removed = removeChatContainerRoot(container.id, 0)
+
+  expect(removed.roots.map((root) => root.path)).toEqual([join(home, 'two')])
+  expect(() => removeChatContainerRoot(container.id, 0)).toThrow()
+})
+
+it('moves a stored draft to the workspace it was saved under last', () => {
+  const id = randomUUID()
+  const container = addChatContainer({
+    kind: 'folder',
+    name: 'Draft target',
+    roots: [{ path: join(home, 'draft-target'), name: null }],
+    file: null,
+  })
+
+  saveChatDraft(id, '<p>kept</p>', defaultChatContainerId)
+  saveChatDraft(id, '<p>kept</p>', container.id)
+
+  expect(readChatDraft(id)).toMatchObject({ containerId: container.id, html: '<p>kept</p>' })
+})
+
+it('clearSessionFrozenContext nulls every frozen column so the next run rebuilds', () => {
   const id = start()
 
-  chatDatabase()
-    .prepare(
-      `update sessions
-          set context_summary = ?, context_compacted_seq = 3,
-              context_compacted_at = ?, context_estimated_tokens = 900
-        where id = ?`,
-    )
-    .run('Old prose summary.', '2025-12-01T00:00:00.000Z', id)
-
-  expect(readChatSession(id)?.compaction).toEqual({
-    segments: [
-      {
-        summary: 'Old prose summary.',
-        coveredSeq: 3,
-        createdAt: '2025-12-01T00:00:00.000Z',
-      },
-    ],
-    compactedSeq: 3,
-    compactedAt: '2025-12-01T00:00:00.000Z',
-    estimatedTokens: 900,
+  updateSessionSystemPrompt(id, 'frozen prompt', 'stamp-1')
+  updateSessionToolNames(id, ['read', 'bash'])
+  updateSessionAgentTools(id, {
+    modes: { bash: 'always' },
+    allow: ['read'],
   })
+
+  expect(readSessionSystemPrompt(id)).toBe('frozen prompt')
+  expect(readSessionToolNames(id)).toEqual(['read', 'bash'])
+  expect(readSessionAgentTools(id)).not.toBeNull()
+
+  clearSessionFrozenContext(id)
+
+  expect(readSessionSystemPrompt(id)).toBeNull()
+  expect(readSessionToolNames(id)).toBeNull()
+  expect(readSessionAgentTools(id)).toBeNull()
 })

@@ -8,6 +8,8 @@ import type {
 } from '../../../shared/git/changes.js'
 import type { PanelTarget } from '../../composables/layout/use-right-panel.js'
 import { computed, onMounted, ref, watch } from 'vue'
+import { fileNameOf } from '../../../shared/core/file-name.js'
+import { stripTrailingSeparators } from '../../../shared/core/path-text.js'
 import { usePanesContext } from '../../contexts/panes.js'
 import { errorText } from '../../i18n/errors.js'
 import { electronApi } from '../../ipc/electron-api.js'
@@ -61,8 +63,6 @@ let textToken = 0
 const projectValue = (path: string) => `p:${path}`
 const fileValue = (project: string, path: string) => `f:${project}\u0000${path}`
 
-const baseName = (path: string) => path.split('/').pop() ?? path
-
 const nodeOf = (node: unknown) => node as ChangesNode
 
 const tree = computed<ChangesNode[]>(() =>
@@ -107,11 +107,11 @@ const titleOf = (file?: GitFileChange) =>
   file ? (file.from ? `${file.from} → ${file.path}` : file.path) : ''
 
 const nodeText = (node: ChangesNode) =>
-  node.file ? baseName(node.label) : `${node.label}(${node.project?.files.length ?? 0})`
+  node.file ? fileNameOf(node.label) : `${node.label}(${node.project?.files.length ?? 0})`
 
 /** The project root spelled with one separator, so the panel's file tab can open the path. */
 const absoluteOf = (project: GitProjectChanges, path: string) =>
-  `${project.path.replace(/[\\/]+$/, '')}/${path}`
+  `${stripTrailingSeparators(project.path)}/${path}`
 
 const stateText = (project?: GitProjectChanges) =>
   project && project.state !== 'ok' ? t(`rightPanel.changes.state.${project.state}`) : ''
@@ -233,6 +233,7 @@ onMounted(() => void load())
   <div class="changes-view size-full flex flex-col">
     <PanelToolbar
       :title="selected ? titleOf(selected.file) : ''"
+      :reveal-path="selected ? absoluteOf(selected.project, selected.file.path) : ''"
       :openable="selected ? selected.file.status !== 'deleted' : undefined"
       :busy="loading"
       @open="openFile"
@@ -241,7 +242,7 @@ onMounted(() => void load())
 
     <div class="changes-view-split flex-1 min-h-0">
       <div class="changes-view-list min-h-0 flex flex-col">
-        <PScrollable class="flex-1 min-h-0" content-class="p-1" fader-direction="vertical">
+        <PScrollArea class="flex-1 min-h-0" content-class="p-1" fader-direction="vertical">
           <PTree
             :expanded-keys="expandedKeys"
             :data="tree"
@@ -292,19 +293,19 @@ onMounted(() => void load())
               </div>
             </template>
           </PTree>
-        </PScrollable>
+        </PScrollArea>
       </div>
 
       <div class="changes-view-detail min-h-0 min-w-0 flex flex-1 flex-col">
-        <PNote v-if="failure" variant="error" class="m-2" :text="failure" />
+        <PAlert v-if="failure" variant="error" class="m-2" :text="failure" />
 
         <div v-else-if="textLoading" class="flex-1 flex items-center justify-center">
           <PSpinner />
         </div>
 
-        <PNote v-else-if="textFailure" variant="error" class="m-2" :text="textFailure" />
+        <PAlert v-else-if="textFailure" variant="error" class="m-2" :text="textFailure" />
 
-        <PNote
+        <PAlert
           v-else-if="text?.binary"
           variant="warning"
           class="m-2"
@@ -312,7 +313,7 @@ onMounted(() => void load())
         />
 
         <template v-else-if="text">
-          <PNote
+          <PAlert
             v-if="selected?.file.conflict"
             variant="warning"
             class="m-2"
@@ -339,7 +340,7 @@ onMounted(() => void load())
       </div>
     </div>
 
-    <PNote
+    <PAlert
       v-if="changes.truncated"
       variant="warning"
       class="m-2"

@@ -12,6 +12,8 @@ import {
 export type PlannedCall = {
   call: ToolCall
   tool?: AgentTool<any>
+  /** Set for nested calls so PostToolUse hooks receive `pilot_parent_tool_use_id`. */
+  parent?: { id: string; tool: string }
   /** Set when the call never reaches the tool: refused, denied, or the name is not one we have. */
   output?: string
   isError?: boolean
@@ -21,6 +23,8 @@ export type PlannedCall = {
   hookContext?: string
   /** Machine-readable result, when the tool declared an `outputSchema`. */
   structured?: unknown
+  /** The skill this call loaded, when the read landed on a `SKILL.md`. */
+  skill?: string
   /** Images the call returned; the words of the result are in `output`. */
   images?: ChatImage[]
 }

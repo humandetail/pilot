@@ -1,5 +1,6 @@
 import type { ChatModelRef } from '../chat/chat.js'
 import type { ToolMode } from '../tools/tool-catalog.js'
+import { fileNameOf } from '../core/file-name.js'
 import { isRecord } from '../core/guards.js'
 import { fnv1a } from '../core/hash.js'
 
@@ -11,7 +12,7 @@ export const agentToolModeValues = ['inherit', 'always', 'lazy', 'off'] as const
 
 export type AgentToolMode = (typeof agentToolModeValues)[number]
 
-export const isAgentToolMode = (value: unknown): value is AgentToolMode =>
+const isAgentToolMode = (value: unknown): value is AgentToolMode =>
   typeof value === 'string' && (agentToolModeValues as readonly string[]).includes(value)
 
 /** `inherit` reads everything the workspace and the globals offer; `isolated` reads only the agent. */
@@ -45,7 +46,7 @@ export type Agent = {
 }
 
 /** Decides whether the app may rewrite the file. */
-export type AgentSource = 'global' | 'workspace' | 'builtin'
+type AgentSource = 'global' | 'workspace' | 'builtin'
 
 export type AgentRow = Agent & {
   path: string
@@ -68,7 +69,7 @@ export const emptyAgentProfile = (): AgentProfile => ({
 })
 
 /** An id survives a file rename, which is what keeps a conversation pointing at its agent. */
-export const agentIdPattern = /^[A-Za-z0-9_-]{1,64}$/
+const agentIdPattern = /^[A-Za-z0-9_-]{1,64}$/
 
 export const isAgentId = (value: unknown): value is string =>
   typeof value === 'string' && agentIdPattern.test(value)
@@ -82,9 +83,7 @@ const slug = (value: string) =>
 
 /** File name plus a digest of its path, so two repositories both carrying `reviewer.md` stay apart. */
 export const fallbackAgentId = (path: string): string => {
-  const parts = path.split(/[\\/]/)
-  const name = parts.pop() ?? 'agent'
-  const stem = name.replace(/\.md$/i, '')
+  const stem = fileNameOf(path).replace(/\.md$/i, '')
   const hash = fnv1a(path)
 
   return `${slug(stem) || 'agent'}-${hash.toString(16).padStart(8, '0').slice(0, 8)}`

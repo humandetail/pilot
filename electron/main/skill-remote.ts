@@ -3,15 +3,29 @@ import type {
   RemoteSkillInfo,
   SkillInstallRequest,
 } from '../../shared/settings/skills.js'
-import type { DiagnosticCode, SkillsConfig, SkillSource } from 'skills'
+import type { SkillsConfig, SkillSource } from 'skills'
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { diagnostics, getSupportedAgents, installSkills, isDiagnostic, resolveSource } from 'skills'
 import { canonicalPath } from '../../shared/chat/workspace-file.js'
 import { AppError } from '../../shared/core/app-error.js'
 import { isRecord } from '../../shared/core/guards.js'
 import { logWarn } from './log.js'
+
+type SkillsSdk = typeof import('skills')
+let skillsSdkPromise: Promise<SkillsSdk> | undefined
+let loadedSdk: SkillsSdk | undefined
+
+/** Defers importing the `skills` SDK until remote skill preview/install is actually invoked. */
+const loadSkillsSdk = (): Promise<SkillsSdk> => {
+  skillsSdkPromise ??= import('skills').then((mod) => {
+    loadedSdk = mod
+
+    return mod
+  })
+
+  return skillsSdkPromise
+}
 
 // The preview and the install share one fetch; this layer only translates ids and errors.
 
@@ -40,9 +54,7 @@ const forget = async (key: string) => {
   )
 }
 
-const diagnosticCodes = Object.keys(diagnostics) as DiagnosticCode[]
-
-const codeOf = (cause: unknown) => (isDiagnostic(cause, ...diagnosticCodes) ? cause.code : '')
+const codeOf = (cause: unknown) => (loadedSdk?.diagnostics.is(cause) ? cause.code : '')
 
 const failureOf = (cause: unknown, source: string): AppError => {
   if (cause instanceof AppError) {
@@ -75,6 +87,14 @@ const failureOf = (cause: unknown, source: string): AppError => {
     )
   ) {
     return new AppError('skills.sourceNotFound', undefined, options)
+  }
+
+  if (code === 'SKILLS_WELLKNOWN_INDEX_RATE_LIMITED') {
+    return new AppError('skills.indexRateLimited', undefined, options)
+  }
+
+  if (code === 'SKILLS_SKILL_MD_NOT_COPYABLE') {
+    return new AppError('skills.skillMdNotCopyable', undefined, options)
   }
 
   if (
@@ -127,6 +147,7 @@ const folderOf = (name: string) =>
     .slice(0, 255) || 'unnamed-skill'
 
 const prepare = async (input: string): Promise<Prepared> => {
+  const { resolveSource, diagnostics } = await loadSkillsSdk()
   let skipped = 0
   const handle = await guarded(
     () =>
@@ -134,10 +155,9 @@ const prepare = async (input: string): Promise<Prepared> => {
         cwd: homedir(),
         fullDepth: true,
         onWarning: (warning) => {
-          // Dropped files are the only trace of a source that lists less than it holds
           logWarn('skills', warning.message, { source: input })
 
-          if (isDiagnostic(warning, 'SKILLS_SKILL_SKIPPED')) {
+          if (diagnostics.SKILLS_SKILL_SKIPPED.is(warning)) {
             skipped += 1
           }
         },
@@ -236,9 +256,8 @@ const installRequestOf = (value: unknown): SkillInstallRequest => {
 
 const globalSkillsDir = () => join(homedir(), '.agents', 'skills')
 
-// `universal` writes under the XDG config dir; `pi` is pinned to ~/.agents/skills.
-const globalAgentId = () => {
-  const agent = getSupportedAgents().find((entry) => entry.id === 'pi')
+const globalAgentId = (sdk: SkillsSdk) => {
+  const agent = sdk.getSupportedAgents().find((entry) => entry.id === 'pi')
 
   if (agent?.globalSkillsDir !== globalSkillsDir()) {
     throw new AppError('skills.globalDirUnsupported')
@@ -254,10 +273,11 @@ type InstallTarget = {
   dir: string
 }
 
-/** Where one install lands: the global folder once, or every folder of the workspace. */
-const targetsOf = (request: SkillInstallRequest): InstallTarget[] => {
+const targetsOf = (request: SkillInstallRequest, sdk: SkillsSdk): InstallTarget[] => {
   if (request.scope === 'global') {
-    return [{ cwd: homedir(), scope: 'global', agents: [globalAgentId()], dir: globalSkillsDir() }]
+    return [
+      { cwd: homedir(), scope: 'global', agents: [globalAgentId(sdk)], dir: globalSkillsDir() },
+    ]
   }
 
   const targets: InstallTarget[] = []
@@ -290,8 +310,9 @@ const targetsOf = (request: SkillInstallRequest): InstallTarget[] => {
 }
 
 export const installRemoteSkills = async (request: unknown): Promise<void> => {
+  const sdk = await loadSkillsSdk()
   const parsed = installRequestOf(request)
-  const targets = targetsOf(parsed)
+  const targets = targetsOf(parsed, sdk)
   const { handle } = await preparedFor(parsed.source)
   const rows = catalogOf(handle)
   const names = parsed.ids
@@ -315,12 +336,12 @@ export const installRemoteSkills = async (request: unknown): Promise<void> => {
 
   try {
     const written = new Map<string, number>()
-    const failed = new Set<string>()
+    const failed = new Map<string, string>()
 
     for (const target of targets) {
       const result = await guarded(
         () =>
-          installSkills(handle, {
+          sdk.installSkills(handle, {
             cwd: target.cwd,
             scope: target.scope,
             skills: selected,
@@ -338,7 +359,7 @@ export const installRemoteSkills = async (request: unknown): Promise<void> => {
       }
 
       for (const failure of result.failed) {
-        failed.add(failure.skill)
+        failed.set(failure.skill, failure.code)
       }
     }
 
@@ -347,6 +368,14 @@ export const installRemoteSkills = async (request: unknown): Promise<void> => {
     )
 
     if (incomplete.length) {
+      const linkOnly = incomplete.filter(
+        (name) => !written.get(name) && failed.get(name) === 'SKILLS_SKILL_MD_NOT_COPYABLE',
+      )
+
+      if (linkOnly.length === incomplete.length) {
+        throw new AppError('skills.skillMdNotCopyableNames', { names: linkOnly.join(', ') })
+      }
+
       const done = selected.length - incomplete.length
       const failedNames = incomplete.join(', ')
 

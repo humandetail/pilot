@@ -8,10 +8,17 @@ import type {
 } from '../../../shared/hooks/types.js'
 import type { DeepReadonly } from 'vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { messageOf } from '../../../shared/core/guards.js'
 import { isHookHandlerComplete } from '../../../shared/hooks/fields.js'
-import { chatContainers, refreshChatState } from '../../composables/chat/state.js'
+import { chatContainers, containerRootsOf, refreshChatState } from '../../composables/chat/state.js'
 import { appSettings, setSetting } from '../../composables/use-app-settings.js'
-import {
+import { useHooks } from '../../composables/use-hooks.js'
+import HookEditorModal from './HookEditorModal.vue'
+import SettingRow from './SettingRow.vue'
+import SettingsSection from './SettingsSection.vue'
+
+const { t } = useI18n()
+const {
   clearHookRecords,
   hookLastNotice,
   hookLastRecord,
@@ -23,12 +30,7 @@ import {
   testHook,
   trustHookRoot,
   untrustHookRoot,
-} from '../../composables/use-hooks.js'
-import HookEditorModal from './HookEditorModal.vue'
-import SettingRow from './SettingRow.vue'
-import SettingsSection from './SettingsSection.vue'
-
-const { t } = useI18n()
+} = useHooks()
 const draft = ref<HookConfig>({ version: 1, hooks: {} })
 const localError = ref('')
 const busy = ref(false)
@@ -107,7 +109,7 @@ const persist = async () => {
       hydrate()
     }
   } catch (cause) {
-    localError.value = cause instanceof Error ? cause.message : String(cause)
+    localError.value = messageOf(cause)
   } finally {
     busy.value = false
 
@@ -202,7 +204,7 @@ const workspaceRows = computed<WorkspaceRow[]>(() => {
   const rows = new Map<string, WorkspaceRow>()
 
   for (const container of chatContainers.value) {
-    for (const root of container.roots) {
+    for (const root of containerRootsOf(container.id)) {
       rows.set(root.path, {
         path: root.path,
         label: container.name || root.path,
@@ -263,7 +265,7 @@ const describeHandler = (handler: CommonHookHandler | DeepReadonly<CommonHookHan
 const describeGroup = (group: HookMatcherGroup) => group.hooks.map(describeHandler).join(' · ')
 
 const testCwd = computed(
-  () => chatContainers.value.flatMap((container) => container.roots)[0]?.path ?? '',
+  () => chatContainers.value.flatMap((container) => containerRootsOf(container.id))[0]?.path ?? '',
 )
 
 const test = async (view: HookView | HookRow) => {
@@ -304,22 +306,24 @@ onMounted(() => {
         :label="t('settings.hooks.disableAll.label')"
         :description="t('settings.hooks.disableAll.hint')"
       >
-        <PToggle
+        <PSwitch
           :model-value="!appSettings.hooksDisableAll"
           :aria-label="t('settings.hooks.disableAll.label')"
           @change="toggleDisabled"
         />
       </SettingRow>
 
-      <PNote v-if="hooksError || localError" variant="error">{{ localError || hooksError }}</PNote>
-      <PNote v-if="hookLastNotice" variant="warning">
+      <PAlert v-if="hooksError || localError" variant="error">{{
+        localError || hooksError
+      }}</PAlert>
+      <PAlert v-if="hookLastNotice" variant="warning">
         {{
           t('settings.hooks.notice', { kind: hookLastNotice.kind, message: hookLastNotice.message })
         }}
-      </PNote>
-      <PNote v-for="warning in hooks.warnings" :key="warning" variant="warning">{{
+      </PAlert>
+      <PAlert v-for="warning in hooks.warnings" :key="warning" variant="warning">{{
         warning
-      }}</PNote>
+      }}</PAlert>
 
       <div v-if="userEntries.length" class="divide-y rounded-lg border bg-background-100">
         <SettingRow
@@ -329,7 +333,7 @@ onMounted(() => {
           :description="describeGroup(entry.group)"
         >
           <template #badge>
-            <PBadge v-if="entry.group.matcher">{{ entry.group.matcher }}</PBadge>
+            <PTag v-if="entry.group.matcher">{{ entry.group.matcher }}</PTag>
           </template>
           <template #default>
             <PButton size="xs" variant="ghost" @click="editHook(entry.event, entry.group)">
@@ -368,7 +372,7 @@ onMounted(() => {
         </SettingRow>
       </div>
 
-      <PNote v-else>{{ t('settings.hooks.form.empty') }}</PNote>
+      <PAlert v-else>{{ t('settings.hooks.form.empty') }}</PAlert>
 
       <div v-if="otherViews.length" class="rounded-lg border bg-background-100 p-3">
         <p class="mb-2 text-xs text-foreground-secondary">
@@ -382,8 +386,8 @@ onMounted(() => {
             :description="describeHandler(view.handler)"
           >
             <template #badge>
-              <PBadge>{{ view.source }}</PBadge>
-              <PBadge v-if="view.matcher">{{ view.matcher }}</PBadge>
+              <PTag>{{ view.source }}</PTag>
+              <PTag v-if="view.matcher">{{ view.matcher }}</PTag>
             </template>
             <template #default>
               <PButton
@@ -408,12 +412,12 @@ onMounted(() => {
           :description="workspace.path"
         >
           <template #badge>
-            <PBadge v-if="!workspace.trusted" variant="gray-subtle">
+            <PTag v-if="!workspace.trusted" variant="gray-subtle">
               {{ t('settings.hooks.untrusted') }}
-            </PBadge>
+            </PTag>
           </template>
           <template #default>
-            <PToggle
+            <PSwitch
               :model-value="workspace.trusted"
               :disabled="busy"
               :aria-label="`${t('settings.hooks.trust')} ${workspace.path}`"
@@ -423,7 +427,7 @@ onMounted(() => {
         </SettingRow>
       </div>
 
-      <PNote v-else>{{ t('settings.hooks.noWorkspaces') }}</PNote>
+      <PAlert v-else>{{ t('settings.hooks.noWorkspaces') }}</PAlert>
 
       <div v-if="hooks.records.length" class="rounded-lg border bg-background-100 p-3">
         <div class="mb-2 flex items-center justify-between">
@@ -453,9 +457,9 @@ onMounted(() => {
           }}</span>
         </div>
 
-        <PNote v-if="hookLastRecord?.error" variant="error">{{ hookLastRecord.error }}</PNote>
+        <PAlert v-if="hookLastRecord?.error" variant="error">{{ hookLastRecord.error }}</PAlert>
       </div>
-      <PNote v-else>{{ t('settings.hooks.recordsEmpty') }}</PNote>
+      <PAlert v-else>{{ t('settings.hooks.recordsEmpty') }}</PAlert>
     </div>
 
     <HookEditorModal

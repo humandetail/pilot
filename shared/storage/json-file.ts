@@ -6,20 +6,13 @@ import {
   type JSONPath,
   type ParseError,
 } from 'jsonc-parser'
-import { randomUUID } from 'node:crypto'
-import {
-  chmodSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { AppError } from '../core/app-error.js'
+import { dominantLineEnding, stripBom } from '../core/text-format.js'
 import { isWindows } from '../platform.js'
 
 /** A single edit. `undefined` as the value removes the path instead of setting it. */
@@ -27,15 +20,19 @@ export type JsonChange = [path: JSONPath, value: unknown]
 
 // A directory of its own instead of userData, which the installer wipes on uninstall and update. Also
 // derivable without Electron, which is how the CLI agrees on the same path.
-export const pilotHome = (home: string) => path.join(home, '.config', 'pilot')
+const pilotHome = (home: string) => path.join(home, '.config', 'pilot')
+
+let dataDirOverride: string | undefined
 
 /** The app data directory every module writes into (settings.json, providers.json, secrets.json, sessions.db). */
-export const dataDir = () => process.env.PILOT_HOME ?? pilotHome(homedir())
+export const dataDir = () => dataDirOverride ?? pilotHome(homedir())
+
+/** Test-only: point every module at a throwaway directory. `undefined` restores the real one. */
+export const setDataDirForTest = (dir: string | undefined) => {
+  dataDirOverride = dir
+}
 
 export const dataPath = (name: string) => path.join(dataDir(), name)
-
-// A BOM is what a Windows editor adds on save, so it is noise rather than corruption
-const stripBom = (raw: string) => (raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw)
 
 const readText = (file: string) => {
   try {
@@ -80,18 +77,20 @@ export const readJson = <T>(file: string): T | undefined => {
   return text === undefined ? undefined : parseChecked<T>(file, text)
 }
 
-// Match the line endings already in the file, otherwise one edit produces a mixed-EOL document
-const eolOf = (text: string) => (text.includes('\r\n') ? '\r\n' : '\n')
-
 // `mode` is for files whose contents are secret: a stale temp file may already exist with wider
 // permissions, so set them before the rename instead of relying on creation defaults.
 export const writeTextAtomically = (file: string, text: string, mode?: number) => {
   // Unique per writer: the app and the CLI can write the same file at the same time, and a shared
   // `<file>.tmp` would let either of them truncate the other's pending content.
   const pending = `${file}.${process.pid}.${randomUUID()}.tmp`
-  // The CLI may be the first writer and never runs the startup code that creates this directory
   mkdirSync(path.dirname(file), { recursive: true })
-  writeFileSync(pending, text, mode === undefined ? undefined : { mode })
+
+  try {
+    writeFileSync(pending, text, mode === undefined ? undefined : { mode })
+  } catch (error) {
+    rmSync(pending, { force: true })
+    throw error
+  }
 
   // Windows has no POSIX modes; there the user profile's ACL is what protects the file. Everywhere
   // else a permission that cannot be applied fails closed, because the secret must not stay readable.
@@ -122,20 +121,10 @@ export const writeTextAtomically = (file: string, text: string, mode?: number) =
   }
 }
 
-// Edits the text instead of re-serializing it, which is what keeps comments and formatting intact
-type FileSignature = { mtimeMs: number; size: number } | undefined
-
-const signatureOf = (file: string): FileSignature => {
-  try {
-    const stats = statSync(file)
-    return { mtimeMs: stats.mtimeMs, size: stats.size }
-  } catch {
-    return undefined
-  }
-}
-
-const sameSignature = (left: FileSignature, right: FileSignature) =>
-  left?.mtimeMs === right?.mtimeMs && left?.size === right?.size
+// Edits the text instead of re-serializing it, which is what keeps comments and formatting intact.
+// The signature is a content hash, not mtime+size: two writers can land equal-sized writes inside
+// one mtime tick (Windows granularity is ~2s), and the hash is what actually changed.
+const contentHash = (text: string) => createHash('sha256').update(text).digest('hex')
 
 // The CLI patches the same files from its own process, so a patch computed from text that changed
 // meanwhile would silently drop the other writer's edit. Recompute a few times before conceding.
@@ -143,8 +132,8 @@ const PATCH_ATTEMPTS = 3
 
 export const patchJsonFile = (file: string, changes: JsonChange[]) => {
   for (let attempt = 1; attempt <= PATCH_ATTEMPTS; attempt += 1) {
-    const start = signatureOf(file)
     const text = readText(file) ?? '{}\n'
+    const start = contentHash(text)
 
     // Refuse to rewrite a file that does not parse, rather than edit it mid-fix
     parseChecked(file, text)
@@ -156,14 +145,16 @@ export const patchJsonFile = (file: string, changes: JsonChange[]) => {
       next = applyEdits(
         next,
         modify(next, jsonPath, value, {
-          formattingOptions: { tabSize: 2, insertSpaces: true, eol: eolOf(next) },
+          formattingOptions: { tabSize: 2, insertSpaces: true, eol: dominantLineEnding(next) },
         }),
       )
     }
 
-    if (!sameSignature(start, signatureOf(file))) {
-      // Another process wrote in between: reading again beats losing its change, but a writer that
-      // keeps touching the file must not win by attrition, so the last attempt refuses.
+    // Re-read before writing: a mismatch means another process wrote meanwhile, so this attempt's
+    // offsets are stale and it must recompute from the new text instead of overwriting it.
+    const current = readText(file) ?? '{}\n'
+
+    if (contentHash(current) !== start) {
       if (attempt === PATCH_ATTEMPTS) {
         throw new AppError('file.contended', { file })
       }

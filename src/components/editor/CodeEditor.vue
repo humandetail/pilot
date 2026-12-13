@@ -34,6 +34,7 @@ import {
   tooltips,
 } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
+import { isNil } from 'pxd/utils/is'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { languages } from './languages.js'
 import { highlightedLinesEffect, lineHighlight } from './line-highlight.js'
@@ -140,7 +141,7 @@ const onPaste = (event: ClipboardEvent, target: EditorView): boolean => {
 
   const replacement = format(pasted)
 
-  if (replacement === undefined) {
+  if (isNil(replacement)) {
     return false
   }
 
@@ -377,8 +378,7 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 8px;
-  padding: 8px 30px 8px 10px;
-  border-bottom: 1px solid color-mix(in lab, var(--color-foreground) 12%, transparent);
+  padding: 8px 30px 8px 8px;
   background-color: var(--color-background-200);
   color: var(--color-foreground);
   font: inherit;

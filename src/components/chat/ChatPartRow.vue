@@ -2,16 +2,17 @@
 import type { ChatApprovalDecision, ChatPart } from '../../../shared/chat/chat.js'
 import PCodeBlock from 'pxd/components/code-block'
 import { computed, ref } from 'vue'
+import ITablerBrain from '~icons/tabler/brain'
 import { codemodeName } from '../../../shared/tools/codemode.js'
 import { pictureToolOf } from '../../../shared/tools/generate-image.js'
 import { workerName } from '../../../shared/tools/worker.js'
+import { useToolLabel } from '../../composables/use-tool-label.js'
 import { useChatSessionContext } from '../../contexts/chat-session.js'
 import { prettyJson } from '../../utils/code-output.js'
 import ChatGeneratedImage from './ChatGeneratedImage.vue'
 import ChatMarkdown from './ChatMarkdown.vue'
 import ChatNestedCalls from './ChatNestedCalls.vue'
-import ChatPicture from './ChatPicture.vue'
-import { heldForApproval, toolStatus } from './part-rules.js'
+import { heldForApproval, skillNameOf, toolStatus } from './part-rules.js'
 
 const props = defineProps<{
   part: ChatPart
@@ -19,8 +20,6 @@ const props = defineProps<{
   streaming?: boolean
   /** The run is still writing this part, so its header reads as in progress. */
   live?: boolean
-  /** 1-based position among the reply's pictures. */
-  ordinal?: number
 }>()
 
 type NoticePart = Extract<ChatPart, { type: 'notice' }>
@@ -29,7 +28,22 @@ const { t } = useI18n()
 
 const chat = useChatSessionContext()
 
+const toolLabel = useToolLabel()
+
 const thinkingTitle = computed(() => (props.live ? t('chat.thinking') : t('chat.thought')))
+
+/** A skill is named by what it is, not by the file the read tool happened to open. */
+const headingOf = (part: ChatPart) => {
+  if (part.type !== 'tool') {
+    return ''
+  }
+
+  const skill = skillNameOf(part)
+
+  return skill ? t('chat.skillCall', { name: skill }) : toolLabel(part.name)
+}
+
+const toolHeading = computed(() => headingOf(props.part))
 
 /** The ask the run is holding; the card renders in the tool part it names. */
 const approval = computed(() => chat.approval.value)
@@ -39,7 +53,10 @@ const pendingApproval = computed(() => heldForApproval(props.part, approval.valu
 
 const approvalTitle = computed(() =>
   approval.value?.via
-    ? t('chat.approval.nestedTitle', { tool: approval.value.tool, via: approval.value.via })
+    ? t('chat.approval.nestedTitle', {
+        tool: toolLabel(approval.value.tool),
+        via: toolLabel(approval.value.via),
+      })
     : t('chat.approval.title'),
 )
 
@@ -85,8 +102,16 @@ const onDecide = (result: { status: string; remember?: boolean }) => {
 </script>
 
 <template>
+  <p
+    v-if="part.type === 'thinking' && part.redacted"
+    class="flex items-center gap-2 text-sm text-foreground-secondary"
+  >
+    <ITablerBrain aria-hidden="true" class="size-em shrink-0" />
+    <span>{{ t('chat.thoughtRedacted') }}</span>
+  </p>
+
   <PReasoning
-    v-if="part.type === 'thinking'"
+    v-else-if="part.type === 'thinking'"
     variant="simple"
     shimmer-variant="tonic"
     :heading="thinkingTitle"
@@ -127,7 +152,7 @@ const onDecide = (result: { status: string; remember?: boolean }) => {
     <PToolCall
       v-else
       variant="simple"
-      :heading="part.name"
+      :heading="toolHeading"
       :status="toolStatus(part, streaming)"
       :input="part.input"
       :output="part.output"
@@ -138,16 +163,6 @@ const onDecide = (result: { status: string; remember?: boolean }) => {
       </template>
     </PToolCall>
   </template>
-
-  <div v-else-if="part.type === 'output-image'" class="max-w-md">
-    <ChatPicture
-      :message-id="messageId"
-      :image="part"
-      layout="answer"
-      actions
-      :alt="t('chat.outputImageAlt', { index: ordinal ?? 1 })"
-    />
-  </div>
 
   <p v-else-if="part.type === 'notice'" class="text-sm text-foreground-secondary">
     {{ noticeText(part) }}

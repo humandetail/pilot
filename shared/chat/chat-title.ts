@@ -1,3 +1,5 @@
+import { fileNameOf } from '../core/file-name.js'
+
 /**
  * Read in a narrow column, so attachments, quotes and pasted code are dropped before the first line of
  * prose is kept.
@@ -18,7 +20,7 @@ const barePath =
 const markup = /<\/?[a-zA-Z][^>]*>/g
 const word = /[\p{L}\p{N}]/u
 
-const clipped = (text: string, length = maxLength) => {
+export const clipTitle = (text: string, length = maxLength) => {
   const chars = Array.from(text)
 
   if (chars.length <= length) {
@@ -28,7 +30,6 @@ const clipped = (text: string, length = maxLength) => {
   const cut = chars.slice(0, length).join('')
   const partial = /[A-Za-z0-9]+$/.exec(cut)
 
-  // The cap landed inside a Latin word: one word fewer reads better than half a word
   if (partial && /[A-Za-z0-9]/.test(chars[length]) && /\s/.test(cut.slice(0, partial.index))) {
     return cut.slice(0, partial.index).trim()
   }
@@ -41,7 +42,7 @@ const hasWord = (text: string) => word.test(text)
 const baseName = (token: string) => {
   const path = token.replace(/#.*$/, '').replace(/[\\/]+$/, '')
 
-  return (path.split(/[\\/]/).pop() ?? '').replace(/[.,;:!?，。；：！？]+$/, '')
+  return fileNameOf(path).replace(/[.,;:!?，。；：！？]+$/, '')
 }
 
 const tidy = (line: string) =>
@@ -122,5 +123,5 @@ export const titleFromPrompt = (text: string) => {
     }
   }
 
-  return clipped(picked.join(' ') || firstLine(source) || firstLine(text))
+  return clipTitle(picked.join(' ') || firstLine(source) || firstLine(text))
 }
