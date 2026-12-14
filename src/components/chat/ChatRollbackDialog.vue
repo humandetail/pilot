@@ -4,7 +4,7 @@ import type {
   ChatRollbackPreview,
   ChatRollbackRestore,
 } from '../../../shared/chat/chat.js'
-import { computed, ref, watch } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { useChatSessionContext } from '../../contexts/chat-session.js'
 
 /** Reads its own preview; the page only learns the outcome. */
@@ -21,9 +21,9 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const chat = useChatSessionContext()
 
-const preview = ref<ChatRollbackPreview | null>(null)
-const rollingBack = ref(false)
-const confirmed = ref(false)
+const preview = shallowRef<ChatRollbackPreview | null>(null)
+const rollingBack = shallowRef(false)
+const confirmed = shallowRef(false)
 const conflicts = computed(() => preview.value?.files.filter((file) => file.conflict) ?? [])
 const needsConfirmation = computed(() => conflicts.value.length > 0 && !confirmed.value)
 
@@ -97,7 +97,7 @@ const apply = async (restore: ChatRollbackRestore) => {
     :subtitle="t('chat.rollbackConfirm.description')"
     @update:model-value="emit('close')"
   >
-    <p v-if="preview" class="text-xs text-foreground-secondary">{{ summary }}</p>
+    <p class="min-h-4 text-xs text-foreground-secondary">{{ preview && summary }}</p>
 
     <div v-if="conflicts.length" class="mt-3 space-y-2 text-sm">
       <p>{{ t('chat.rollbackConfirm.conflicts') }}</p>

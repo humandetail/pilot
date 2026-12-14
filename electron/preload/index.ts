@@ -20,6 +20,7 @@ import type {
   ChatRollbackRestore,
   ChatSessionState,
   ChatSessionSummary,
+  ChatUsageOverview,
   ChatModelCatalog,
   WorkspaceRoot,
 } from '../../shared/chat/chat.js'
@@ -56,11 +57,16 @@ import type {
 } from '../../shared/ipc/ipc-api.js'
 import type { McpServerDraft, McpState } from '../../shared/mcp/mcp-schema.js'
 import type {
+  ModelCatalogEntry,
+  ModelCatalogLookupRequest,
+} from '../../shared/providers/model-catalog.js'
+import type {
   ModelListRequest,
   ModelProviderListResult,
   ModelProvidersState,
   ModelProviderTestResult,
   ProviderDraft,
+  RemoteModel,
 } from '../../shared/providers/model-provider-schema.js'
 import type { InstructionChain, InstructionFileInfo } from '../../shared/settings/instructions.js'
 import type { FileState, Settings, SettingsPatch } from '../../shared/settings/settings-schema.js'
@@ -247,11 +253,15 @@ const api: ElectronApi = {
     test: (id: string) => invoke<ModelProviderTestResult>(ipcChannels.models.test, id),
     list: (request: ModelListRequest) =>
       invoke<ModelProviderListResult>(ipcChannels.models.list, request),
+    cached: (providerId: string) => invoke<RemoteModel[]>(ipcChannels.models.cached, providerId),
+    lookup: (request: ModelCatalogLookupRequest) =>
+      invoke<(ModelCatalogEntry | null)[]>(ipcChannels.models.lookup, request),
     onChange: (callback: (state: ModelProvidersState) => void) =>
       subscribe(ipcChannels.models.changed, callback),
   },
   chat: {
     list: () => invoke<ChatSessionSummary[]>(ipcChannels.chat.list),
+    usageOverview: () => invoke<ChatUsageOverview>(ipcChannels.chat.usageOverview),
     containers: () => invoke<ChatContainer[]>(ipcChannels.chat.containers),
     addContainer: (kind: 'folder' | 'workspace') =>
       invoke<ChatContainer | null>(ipcChannels.chat.addContainer, kind),

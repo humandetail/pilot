@@ -7,7 +7,7 @@ import type { AssistantMessage } from '@earendil-works/pi-ai'
 import { ipcMain } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { AppError } from '../../shared/core/app-error.js'
-import { messageOf } from '../../shared/core/guards.js'
+import { messageOf, omitUndefined } from '../../shared/core/guards.js'
 import { ipcChannels } from '../../shared/ipc/channels.js'
 import {
   createProviderId,
@@ -28,8 +28,18 @@ import { broadcastToWindows } from './broadcast.js'
 import { credentialStore, withCredentialErrorAsync } from './credentials.js'
 import { createFileStore, type FileStore } from './file-store.js'
 import { emitConfigChange } from './hooks/emit.js'
+import { lookupCatalogModels, parseCatalogLookupRequest } from './model-catalog.js'
 import { listProviderModels, parseModelListRequest } from './model-provider-list.js'
-import { lastProviderFailure, providerFetch } from './provider-fetch.js'
+import { providerFetch, lastProviderFailure } from './provider-fetch.js'
+import {
+  deleteCachedProviderModels,
+  providerModelsFingerprint,
+  pruneStaleProviderModelsCache,
+  readCachedProviderModels,
+  recentListedModels,
+  rememberListedModels,
+  writeCachedProviderModels,
+} from './provider-models-cache.js'
 
 let store: FileStore<ModelProvider[]> | undefined
 
@@ -106,19 +116,20 @@ const saveProviderDraft = async (
     }
 
     try {
-      saveModelProvider({
-        id,
-        name: draft.name,
-        baseUrl: draft.baseUrl,
-        protocol: draft.protocol,
-        auth: draft.auth,
-        models: draft.models,
-        ...(draft.thinkingParams ? { thinkingParams: draft.thinkingParams } : {}),
-        ...(draft.imageApi ? { imageApi: draft.imageApi } : {}),
-        ...(draft.headers ? { headers: draft.headers } : {}),
-        ...(storedCredentialId ? { credentialId: storedCredentialId } : {}),
-        ...(draft.disabled === true ? { disabled: true } : {}),
-      })
+      saveModelProvider(
+        omitUndefined({
+          id,
+          name: draft.name,
+          baseUrl: draft.baseUrl,
+          protocol: draft.protocol,
+          auth: draft.auth,
+          models: draft.models,
+          imageApi: draft.imageApi,
+          headers: draft.headers,
+          credentialId: storedCredentialId,
+          disabled: draft.disabled === true ? true : undefined,
+        }),
+      )
     } catch (error) {
       // Only roll back a key this call introduced; an existing key may already be a replacement.
       if (createdKey) {
@@ -126,6 +137,20 @@ const saveProviderDraft = async (
       }
 
       throw error
+    }
+
+    const fingerprint = providerModelsFingerprint({
+      baseUrl: draft.baseUrl,
+      protocol: draft.protocol,
+      auth: draft.auth,
+      headers: draft.headers,
+    })
+    const listed = recentListedModels(fingerprint)
+
+    if (listed) {
+      writeCachedProviderModels(id, fingerprint, listed)
+    } else {
+      pruneStaleProviderModelsCache(id, fingerprint)
     }
 
     requireStore().reload()
@@ -150,6 +175,7 @@ const deleteProviderById = async (id: string): Promise<ModelProvidersState> =>
     }
 
     deleteModelProvider(id)
+    deleteCachedProviderModels(id)
     requireStore().reload()
 
     return snapshot()
@@ -306,21 +332,52 @@ export const registerModelProviders = () => {
   // key wins when the user has typed a replacement.
   ipcMain.handle(ipcChannels.models.list, async (_event, value: unknown) => {
     const request = parseModelListRequest(value)
+    const saved = request.providerId
+      ? readModelProviders().find((entry) => entry.id === request.providerId)
+      : undefined
     let key: string | undefined
 
     if (request.auth === 'api-key' && !request.removeApiKey) {
       key = request.apiKey
 
-      if (!key && request.providerId) {
-        const provider = readModelProviders().find((entry) => entry.id === request.providerId)
-        const credentialId = provider?.credentialId
-
-        if (credentialId) {
-          key = await withCredentialErrorAsync(() => credentialStore.get(credentialId))
-        }
+      if (!key && saved?.credentialId) {
+        key = await withCredentialErrorAsync(() => credentialStore.get(saved.credentialId!))
       }
     }
 
-    return listProviderModels(request, key, providerFetch)
+    const result = await listProviderModels(request, key, providerFetch)
+
+    if (result.ok) {
+      const fingerprint = providerModelsFingerprint(request)
+
+      rememberListedModels(fingerprint, result.models)
+
+      // Persist immediately when the form still points at the saved endpoint, even if the user closes without saving.
+      if (saved && providerModelsFingerprint(saved) === fingerprint) {
+        writeCachedProviderModels(saved.id, fingerprint, result.models)
+      }
+    }
+
+    return result
   })
+
+  ipcMain.handle(ipcChannels.models.cached, (_event, value: unknown) => {
+    const providerId = typeof value === 'string' ? value.trim() : ''
+
+    if (!providerId) {
+      return []
+    }
+
+    const provider = readModelProviders().find((entry) => entry.id === providerId)
+
+    if (!provider) {
+      return []
+    }
+
+    return readCachedProviderModels(provider.id, providerModelsFingerprint(provider))
+  })
+
+  ipcMain.handle(ipcChannels.models.lookup, (_event, value: unknown) =>
+    lookupCatalogModels(parseCatalogLookupRequest(value)),
+  )
 }

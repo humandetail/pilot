@@ -130,6 +130,8 @@ export const ipcChannels = {
     delete: 'models:delete',
     test: 'models:test',
     list: 'models:list',
+    cached: 'models:cached',
+    lookup: 'models:lookup',
     changed: 'models:changed',
   },
   chat: {
@@ -184,6 +186,7 @@ export const ipcChannels = {
     clearTodos: 'chat:clearTodos',
     regenerateTitle: 'chat:regenerateTitle',
     archive: 'chat:archive',
+    usageOverview: 'chat:usageOverview',
     duplicate: 'chat:duplicate',
     unarchive: 'chat:unarchive',
     deleteChat: 'chat:delete',

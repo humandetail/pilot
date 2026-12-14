@@ -8,6 +8,7 @@
   },
   "chat": {
     "newChat": "新建对话",
+    "usage": "用量统计",
     "newChatShortcut": "新建对话（{mod}+N）",
     "searchChats": "搜索对话",
     "searchChatsShortcut": "搜索对话（{mod}+K）",
@@ -22,6 +23,7 @@
     "skillCall": "技能：{name}",
     "thoughtRedacted": "思考过程已隐藏",
     "waiting": "等待模型响应…",
+    "retrying": "正在重试（第 {attempt} 次，共 {attempts} 次）…",
     "effort": {
       "label": "思考强度"
     },
@@ -295,7 +297,9 @@
       "calls": "本次回复已经执行 {used} 次工具调用，达到设置中的上限",
       "extensions": "还可继续 {left} 次",
       "continue": "继续",
-      "stop": "停止"
+      "stop": "停止",
+      "unlimited": "不再限制",
+      "unlimitedHint": "之后的回复也不再暂停，在设置 › 工具中可重新开启限制"
     },
     "approval": {
       "title": "执行此操作？",
@@ -477,8 +481,7 @@
         "nameRequired": "每个服务商都需要一个名称",
         "notFound": "没有配置 ID 为 \"{id}\" 的服务商",
         "notObject": "每个服务商必须是一个 JSON 对象",
-        "protocolUnknown": "未知的服务商接口格式：{protocol}",
-        "thinkingParamsInvalid": "思考参数必须把 \"off\"、\"minimal\"、\"low\"、\"medium\"、\"high\"、\"xhigh\" 或 \"max\" 映射到 JSON 对象"
+        "protocolUnknown": "未知的服务商接口格式：{protocol}"
       }
     },
     "skills": {
@@ -563,6 +566,7 @@
     "empty": "打开的文件会显示在这里",
     "openFile": "打开文件",
     "openBrowser": "打开浏览器",
+    "openStart": "打开文件或浏览器",
     "hide": "隐藏右栏",
     "closeTab": "关闭标签",
     "wrap": "自动换行",
@@ -577,7 +581,9 @@
       "changes": "工作区变更",
       "browser": "浏览器",
       "turn-diff": "本轮改动",
-      "context": "上下文"
+      "context": "上下文",
+      "usage": "用量统计",
+      "start": "开始"
     },
     "changes": {
       "search": "筛选文件",
@@ -610,6 +616,21 @@
       "binary": "二进制文件，没有可显示的 diff",
       "noDiff": "没有差异：文件最后的内容与开始时相同"
     },
+    "usage": {
+      "range": {
+        "7d": "最近 7 天",
+        "30d": "最近 30 天",
+        "90d": "最近 90 天",
+        "all": "全部时间"
+      },
+      "totalCost": "总费用",
+      "totalTokens": "总 Token",
+      "sessions": "会话数",
+      "activity": "每日活跃",
+      "leaderboard": "费用排行",
+      "clearDay": "清除筛选",
+      "archived": "已归档"
+    },
     "context": {
       "session": "会话",
       "workspace": "工作区",
@@ -622,10 +643,10 @@
       "limit": "上下文限制",
       "used": "总数",
       "percent": "使用率",
-      "input": "输入",
-      "output": "输出",
-      "cache": "缓存（读/写）",
-      "cacheHit": "缓存命中",
+      "input": "输入（缓存未命中）",
+      "output": "输出（缓存未命中）",
+      "cache": "缓存读/写",
+      "cacheHit": "缓存命中率",
       "cost": "预估费用",
       "userMessages": "用户消息",
       "assistantMessages": "助手消息",
@@ -639,6 +660,10 @@
       "inContext": "当前上下文消息",
       "systemPrompt": "系统提示词",
       "systemPromptEmpty": "首次发送消息时生成。",
+      "tokenSpeed": "输出速度（tok/s）",
+      "tokenSpeedUnit": "tok/s",
+      "tokenSpeedAverage": "平均",
+      "tokenEmpty": "这个对话还没有可测量的输出速度。",
       "gone": "这个对话已不存在"
     }
   },
@@ -730,7 +755,10 @@
         "placeholder": "例如：你只阅读代码并汇报发现，永远不要修改文件"
       },
       "remove": "删除智能体",
-      "removeHint": "删除这个智能体的文件。已开始的对话仍使用开始时冻结的指令和工具",
+      "removeConfirm": "移到回收站",
+      "removeDescription": "「{name}」的智能体文件会被移到系统回收站；已开始的对话仍使用开始时冻结的指令和工具",
+      "removeHint": "把这个智能体的文件移到系统回收站。已开始的对话仍使用开始时冻结的指令和工具",
+      "removeTitle": "移到回收站？",
       "save": "保存文件",
       "search": "按名称、说明或指令筛选智能体",
       "shadowed": "被覆盖",
@@ -754,7 +782,7 @@
       },
       "source": {
         "builtin": "内置",
-        "global": "全局",
+        "global": "自定义",
         "workspace": "工作区：{name}"
       },
       "instructions": {
@@ -873,7 +901,8 @@
       "reveal": "在文件夹中显示",
       "search": "按名称、描述或路径筛选技能",
       "noMatch": "没有匹配的技能",
-      "sourceNames": "1 个技能 | {count} 个技能"
+      "sourceNames": "1 个技能 | {count} 个技能",
+      "sources": "来源"
     },
     "language": {
       "label": "语言",
@@ -966,9 +995,6 @@
         "headersJsonInvalid": "请求头不是有效的 JSON：{message}",
         "headersShapeInvalid": "请求头必须是「名称到字符串值」的 JSON 对象",
         "protocol": "接口格式",
-        "thinkingFormat": "思考参数格式",
-        "thinkingFormatHint": "把每个思考档位映射到端点要求的参数。自动识别覆盖已知端点；自定义 JSON 按档位逐个填写",
-        "thinkingParamsInvalid": "思考参数 {level} 不是有效的 JSON 对象",
         "thinkingAlias": "自定义档位名称与发送值",
         "thinkingLabel": "显示名",
         "thinkingWire": "发送值",
@@ -1001,14 +1027,6 @@
         "openaiResponses": "OpenAI Responses",
         "anthropic": "Anthropic",
         "google": "Google Gemini"
-      },
-      "thinkingFormats": {
-        "auto": "自动识别",
-        "custom": "自定义 JSON",
-        "thinkingType": "thinking.type（DeepSeek / MiMo / GLM）",
-        "enableThinking": "enable_thinking（Qwen / 百炼）",
-        "qwenChatTemplate": "chat_template_kwargs（vLLM / SGLang Qwen）",
-        "reasoningEffort": "reasoning_effort"
       }
     },
     "preview": "预览文件",
@@ -1128,6 +1146,10 @@
       },
       "upFrontNote": "{count} 个工具总是加载。声明超过 {limit} 个时模型更容易选错，把不常用的改成延迟通常更好",
       "locked": "Pilot 运行所必需，始终可用，不能关闭",
+      "limitsEnabled": {
+        "hint": "关闭后下面三个数值都不再生效，运行不会暂停询问是否继续",
+        "label": "限制工具预算"
+      },
       "maxCalls": {
         "hint": "一次回复中最多执行多少次工具调用；达到上限会暂停并询问是否继续",
         "label": "单次回复工具调用数"
@@ -1178,8 +1200,8 @@
       "label": "界面缩放"
     },
     "hooks": {
-      "disableAll": {
-        "hint": "临时关闭全部已配置 hook，不删除任何配置",
+      "enabled": {
+        "hint": "关闭后所有已配置的 hook 停止执行，配置不删除",
         "label": "启用 hooks"
       },
       "guide": {

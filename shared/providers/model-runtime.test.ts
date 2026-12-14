@@ -8,7 +8,6 @@ import {
   lowestThinkingLevel,
   lowestThinkingRequest,
   preferredThinkingRequest,
-  protocolTraitsOf,
 } from './model-runtime.js'
 
 const model = (api: Api, thinkingLevelMap?: Model<Api>['thinkingLevelMap']) =>
@@ -25,14 +24,12 @@ describe('atEndpointPreset', () => {
 
     expect(preset.thinkingLevelMap?.off).toBeNull()
     expect(preset.thinkingLevelMap?.low).toBe('low')
-    expect(preset.samplingParamsByThinkingLevel).toBeUndefined()
   })
 
   it('keeps the off field on other protocols, which accept it', () => {
     const preset = atEndpointPreset(model('openai-completions', { off: 'none' }))
 
     expect(preset.thinkingLevelMap?.off).toBe('none')
-    expect(preset.samplingParamsByThinkingLevel).toBeUndefined()
   })
 })
 
@@ -375,11 +372,13 @@ describe('createModelRuntime', () => {
     ).toBeUndefined()
   })
 
-  it('takes adaptive thinking from the Anthropic catalog', () => {
-    const models = createModelRuntime(
+  const anthropicRuntime = (
+    model: Pick<ModelDefinition, 'id' | 'thinkingLevels' | 'thinkingLevelAliases'>,
+  ) =>
+    createModelRuntime(
       [
         {
-          ...provider([{ id: 'claude-sonnet-4-6' }]),
+          ...provider([model]),
           id: 'anthropic',
           name: 'Anthropic',
           baseUrl: 'https://api.anthropic.com',
@@ -389,18 +388,60 @@ describe('createModelRuntime', () => {
       () => 'key',
     )
 
+  const compatOf = (models: ReturnType<typeof anthropicRuntime>, id: string) =>
+    (models.getModel('anthropic', id) as { compat?: { forceAdaptiveThinking?: boolean } })?.compat
+
+  const offOf = (models: ReturnType<typeof anthropicRuntime>, id: string) =>
+    (models.getModel('anthropic', id) as { thinkingLevelMap?: { off?: unknown } })?.thinkingLevelMap
+      ?.off
+
+  it('takes the thinking shape from the adapter’s own table', () => {
+    // 4.6 and later take adaptive thinking; 4.5 still takes a token budget
+    expect(
+      compatOf(anthropicRuntime({ id: 'claude-sonnet-4-6' }), 'claude-sonnet-4-6'),
+    ).toMatchObject({ forceAdaptiveThinking: true })
+    expect(
+      compatOf(anthropicRuntime({ id: 'claude-opus-4-5' }), 'claude-opus-4-5')
+        ?.forceAdaptiveThinking,
+    ).toBeUndefined()
+  })
+
+  it('refuses off for a release the table says refuses it', () => {
+    const declared = { thinkingLevels: ['off', 'high'] as const }
+
+    // opus-5-5 refuses to be switched off, so the declaration is overruled
+    expect(
+      offOf(anthropicRuntime({ id: 'claude-opus-5-5', ...declared }), 'claude-opus-5-5'),
+    ).toBeNull()
+    // opus-4-6 accepts it, so the declaration stands
+    expect(
+      offOf(anthropicRuntime({ id: 'claude-opus-4-6', ...declared }), 'claude-opus-4-6'),
+    ).toBeUndefined()
+  })
+
+  it('keeps the table’s refusal even when the row names a wire value for off', () => {
+    const aliased = {
+      thinkingLevels: ['off', 'high'] as const,
+      thinkingLevelAliases: { off: { wire: 'none' } },
+    }
+
+    expect(
+      offOf(anthropicRuntime({ id: 'claude-opus-5-5', ...aliased }), 'claude-opus-5-5'),
+    ).toBeNull()
+    // A release the table allows keeps the row's own wire value
     expect(
       (
-        models.getModel('anthropic', 'claude-sonnet-4-6') as {
-          compat?: { forceAdaptiveThinking?: boolean }
+        anthropicRuntime({ id: 'claude-opus-4-6', ...aliased }).getModel(
+          'anthropic',
+          'claude-opus-4-6',
+        ) as {
+          thinkingLevelMap?: { off?: unknown }
         }
-      )?.compat?.forceAdaptiveThinking,
-    ).toBe(true)
+      ).thinkingLevelMap?.off,
+    ).toBe('none')
   })
 
   it('replays OpenRouter encrypted reasoning_details across rounds on openai-completions', async () => {
-    expect(protocolTraitsOf('openai-completions').replaysSignedThinking).toBe(true)
-
     const encrypted = {
       type: 'reasoning.encrypted',
       data: 'orsr1_ciphertext',
@@ -653,21 +694,21 @@ describe('thinking request strategies', () => {
     const withDefault = models.getModel('dashscope', 'with-default')!
     const noDefault = models.getModel('dashscope', 'no-default')!
 
+    expect((withDefault as { compat?: { thinkingFormat?: string } }).compat?.thinkingFormat).toBe(
+      'qwen',
+    )
+
     const explicit = preferredThinkingRequest(withDefault, 'max')
     expect(explicit.reasoning).toBe('max')
-    expect(explicit.model.samplingParamsByThinkingLevel).toBeDefined()
 
     const explicitOff = preferredThinkingRequest(withDefault, 'off')
     expect(explicitOff.reasoning).toBeUndefined()
-    expect(explicitOff.model.samplingParamsByThinkingLevel).toBeDefined()
 
     const fromDefault = preferredThinkingRequest(withDefault, 'default')
     expect(fromDefault.reasoning).toBe('high')
-    expect(fromDefault.model.samplingParamsByThinkingLevel).toBeDefined()
 
     const preset = preferredThinkingRequest(noDefault)
     expect(preset.reasoning).toBeUndefined()
-    expect(preset.model.samplingParamsByThinkingLevel).toBeUndefined()
   })
 
   it('lowestThinkingRequest resolves override, then lowest non-off stop, then endpoint preset', () => {
@@ -680,14 +721,11 @@ describe('thinking request strategies', () => {
 
     const overridden = lowestThinkingRequest(tiered, 'max')
     expect(overridden.reasoning).toBe('max')
-    expect(overridden.model.samplingParamsByThinkingLevel).toBeDefined()
 
     const cheapest = lowestThinkingRequest(tiered)
     expect(cheapest.reasoning).toBe('high')
-    expect(cheapest.model.samplingParamsByThinkingLevel).toBeDefined()
 
     const preset = lowestThinkingRequest(plain)
     expect(preset.reasoning).toBeUndefined()
-    expect(preset.model.samplingParamsByThinkingLevel).toBeUndefined()
   })
 })

@@ -8,6 +8,7 @@
   },
   "chat": {
     "newChat": "New chat",
+    "usage": "Usage stats",
     "newChatShortcut": "New chat ({mod}+N)",
     "searchChats": "Search chats",
     "searchChatsShortcut": "Search chats ({mod}+K)",
@@ -22,6 +23,7 @@
     "skillCall": "Skill: {name}",
     "thoughtRedacted": "Thought redacted",
     "waiting": "Waiting for the model…",
+    "retrying": "Retrying (attempt {attempt} of {attempts})…",
     "effort": {
       "label": "Thinking effort"
     },
@@ -295,7 +297,9 @@
       "calls": "This reply has run {used} tool calls — the limit in settings.",
       "extensions": "Continuations left: {left}.",
       "continue": "Keep going",
-      "stop": "Stop"
+      "stop": "Stop",
+      "unlimited": "No limit",
+      "unlimitedHint": "Later replies stop pausing too; the limit comes back on in Settings › Tools."
     },
     "approval": {
       "title": "Run this?",
@@ -477,8 +481,7 @@
         "nameRequired": "Every provider needs a name.",
         "notFound": "No provider with id \"{id}\" is configured.",
         "notObject": "Each provider must be a JSON object.",
-        "protocolUnknown": "Unknown provider protocol: {protocol}.",
-        "thinkingParamsInvalid": "Thinking parameters must map \"off\", \"minimal\", \"low\", \"medium\", \"high\", \"xhigh\" or \"max\" to a JSON object."
+        "protocolUnknown": "Unknown provider protocol: {protocol}."
       }
     },
     "skills": {
@@ -563,6 +566,7 @@
     "empty": "Files you open appear here.",
     "openFile": "Open a file",
     "openBrowser": "Open the browser",
+    "openStart": "Open a file or the browser",
     "hide": "Hide right panel",
     "closeTab": "Close tab",
     "wrap": "Wrap long lines",
@@ -577,7 +581,9 @@
       "changes": "Changes",
       "browser": "Browser",
       "turn-diff": "Change",
-      "context": "Context"
+      "context": "Context",
+      "usage": "Usage stats",
+      "start": "Start"
     },
     "changes": {
       "search": "Filter files",
@@ -610,6 +616,21 @@
       "binary": "Binary file: there is no diff to show.",
       "noDiff": "No difference: the file ends up as it started."
     },
+    "usage": {
+      "range": {
+        "7d": "Last 7 days",
+        "30d": "Last 30 days",
+        "90d": "Last 90 days",
+        "all": "All time"
+      },
+      "totalCost": "Total cost",
+      "totalTokens": "Total tokens",
+      "sessions": "Chats",
+      "activity": "Activity by day",
+      "leaderboard": "Most expensive chats",
+      "clearDay": "Clear filter",
+      "archived": "Archived"
+    },
     "context": {
       "session": "Chat",
       "workspace": "Workspace",
@@ -622,10 +643,10 @@
       "limit": "Context limit",
       "used": "Tokens in context",
       "percent": "Used",
-      "input": "Input tokens",
-      "output": "Output tokens",
-      "cache": "Cache tokens (read / write)",
-      "cacheHit": "Cache hit",
+      "input": "Input (cache miss)",
+      "output": "Output (cache miss)",
+      "cache": "Cache read / write",
+      "cacheHit": "Cache hit rate",
       "cost": "Estimated cost",
       "userMessages": "User messages",
       "assistantMessages": "Assistant messages",
@@ -639,6 +660,10 @@
       "inContext": "Messages in context",
       "systemPrompt": "System prompt",
       "systemPromptEmpty": "Built on the first message.",
+      "tokenSpeed": "Output speed (tok/s)",
+      "tokenSpeedUnit": "tok/s",
+      "tokenSpeedAverage": "Average",
+      "tokenEmpty": "No decode speed recorded in this chat yet.",
       "gone": "This chat no longer exists."
     }
   },
@@ -730,7 +755,10 @@
         "placeholder": "For example: you only read code and report findings; never edit a file."
       },
       "remove": "Delete agent",
-      "removeHint": "Deletes this agent's file. Conversations already started keep the instructions and tools they froze.",
+      "removeConfirm": "Move to trash",
+      "removeDescription": "“{name}”'s agent file goes to the system trash. Conversations already started keep the instructions and tools they froze.",
+      "removeHint": "Moves this agent's file to the system trash. Conversations already started keep the instructions and tools they froze.",
+      "removeTitle": "Move to trash?",
       "save": "Save file",
       "search": "Filter agents by name, description or instructions",
       "shadowed": "Shadowed",
@@ -754,7 +782,7 @@
       },
       "source": {
         "builtin": "Built-in",
-        "global": "Global",
+        "global": "Custom",
         "workspace": "Workspace: {name}"
       },
       "instructions": {
@@ -873,7 +901,8 @@
       "reveal": "Show in folder",
       "search": "Filter skills by name, description or path",
       "noMatch": "No skills match the search.",
-      "sourceNames": "1 skill | {count} skills"
+      "sourceNames": "1 skill | {count} skills",
+      "sources": "Sources"
     },
     "language": {
       "label": "Language",
@@ -966,9 +995,6 @@
         "headersJsonInvalid": "The headers are not valid JSON: {message}",
         "headersShapeInvalid": "Headers must be a JSON object of names to string values.",
         "protocol": "API format",
-        "thinkingFormat": "Thinking parameter format",
-        "thinkingFormatHint": "Maps each thinking level to the parameters the endpoint expects. Auto-detect covers known endpoints; custom JSON exposes one field per level.",
-        "thinkingParamsInvalid": "The {level} thinking parameter is not a valid JSON object.",
         "thinkingAlias": "Custom names and sent values",
         "thinkingLabel": "Label",
         "thinkingWire": "Sent value",
@@ -1001,14 +1027,6 @@
         "openaiResponses": "OpenAI Responses",
         "anthropic": "Anthropic",
         "google": "Google Gemini"
-      },
-      "thinkingFormats": {
-        "auto": "Auto-detect",
-        "custom": "Custom JSON",
-        "thinkingType": "thinking.type (DeepSeek / MiMo / GLM)",
-        "enableThinking": "enable_thinking (Qwen / DashScope)",
-        "qwenChatTemplate": "chat_template_kwargs (vLLM / SGLang Qwen)",
-        "reasoningEffort": "reasoning_effort"
       }
     },
     "preview": "Preview the file",
@@ -1128,6 +1146,10 @@
       },
       "upFrontNote": "{count} tools are always loaded. Past about {limit} schemas a model starts to pick worse, so moving the ones you rarely use to delayed usually helps.",
       "locked": "Required by Pilot itself, so it is always available and cannot be turned off.",
+      "limitsEnabled": {
+        "hint": "Off, the three numbers below stop applying and a run never pauses to ask whether to continue.",
+        "label": "Limit the tool budget"
+      },
       "maxCalls": {
         "hint": "Tool calls one reply may run; reaching it pauses and asks whether to continue.",
         "label": "Tool calls per reply"
@@ -1178,8 +1200,8 @@
       "label": "Interface zoom"
     },
     "hooks": {
-      "disableAll": {
-        "hint": "Temporarily turn every configured hook off without deleting anything.",
+      "enabled": {
+        "hint": "Turning it off stops every configured hook; no configuration is deleted.",
         "label": "Hooks enabled"
       },
       "guide": {
