@@ -1,3 +1,4 @@
+import type { ChatUsage } from './chat.js'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,6 +25,7 @@ const {
   addMessageUsage,
   autoTitleChatSession,
   finishRun,
+  listChatUsageRows,
   pruneChatDrafts,
   readChatDraft,
   readChatSession,
@@ -306,4 +308,41 @@ it('keeps old attachments while a draft is active and prunes abandoned images', 
 
   expect(await readDraftImages(active)).toEqual([image])
   expect(await readDraftImages(abandoned)).toEqual([])
+})
+
+const usageSession = (usage: ChatUsage) => {
+  const id = randomUUID()
+  const runId = randomUUID()
+  const replyId = randomUUID()
+  startSession({
+    id,
+    containerId: defaultChatContainerId,
+    model: { providerId: 'test', modelId: 'test' },
+    effort: 'off',
+    prompt: 'Hello',
+    runId,
+    replyId,
+  })
+  finishRun({
+    runId,
+    outcome: 'done',
+    parts: [{ id: randomUUID(), type: 'text', text: 'Hello' }],
+    usage,
+  })
+  return { id, replyId }
+}
+
+it('includes legacy token columns and prefers complete totals when present', () => {
+  const usage = { input: 10, output: 5, cacheRead: 3, cacheWrite: 2, totalTokens: 20 }
+  const legacy = usageSession(usage)
+  const current = usageSession({ ...usage, totals: { ...usage, input: 30 } })
+  const rows = listChatUsageRows()
+
+  expect(rows.find((row) => row.id === legacy.id)?.values).toEqual({
+    input: 10,
+    output: 5,
+    cacheRead: 3,
+    cacheWrite: 2,
+  })
+  expect(rows.find((row) => row.id === current.id)?.values.input).toBe(30)
 })
