@@ -176,3 +176,12 @@ it('uses local catalog prices for past replies and tool calls while respecting s
   )
   expect(custom.totalCost).toBeCloseTo(0.014, 6)
 })
+
+it('carries legacy counters into a continuation before subtracting inherited usage', () => {
+  const usage = replyUsageOf({
+    earlier: { input: 100, output: 20, cacheRead: 3, cacheWrite: 4, totalTokens: 127 },
+    totals: { input: 10, output: 2, cacheRead: 0, cacheWrite: 1 },
+    requests: 1,
+  })
+  expect(usage?.totals).toEqual({ input: 110, output: 22, cacheRead: 3, cacheWrite: 5 })
+})

@@ -5,6 +5,7 @@ import type {
   ChatUsageOverviewSession,
   ChatUsage,
   ChatUsageContext,
+  ChatUsageTotals,
 } from '../../shared/chat/chat.js'
 import type { ModelProvider } from '../../shared/providers/model-provider-schema.js'
 import type { AssistantMessage, Tool } from '@earendil-works/pi-ai'
@@ -137,7 +138,7 @@ export const withEarlierTotals = (
   usage: ChatUsage | undefined,
   earlier: ChatUsage | undefined,
 ): ChatUsage | undefined => {
-  const prior = earlier?.totals
+  const prior: ChatUsageTotals | undefined = earlier?.totals ?? earlier
   const priorImages = prior?.imageOutput
 
   if (!usage?.totals || !prior) {
